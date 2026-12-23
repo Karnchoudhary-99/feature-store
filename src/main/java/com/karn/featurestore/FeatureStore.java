@@ -528,6 +528,65 @@ public final class FeatureStore {
                 Collections.unmodifiableSet(defaulted));
     }
 
+
+    // --------------------------------------------------------- training set
+
+    /**
+     * Builds a training set from an ad-hoc feature list: each labelled
+     * example is joined to the vector that was true at its event time,
+     * through the same assembly path serving uses. Features that only
+     * became true after the label are never visible, so the set cannot
+     * leak by construction. Rows keep the order of {@code examples};
+     * an entity the store has never seen still gets a row, with every
+     * feature defaulted and named as such.
+     */
+    public TrainingSet trainingSet(List<String> featureNames, List<LabelledExample> examples) {
+        return buildTrainingSet("", featureNames, examples);
+    }
+
+    /** Builds a training set against exactly the features of {@code view}, in view order. */
+    public TrainingSet trainingSet(FeatureView view, List<LabelledExample> examples) {
+        Objects.requireNonNull(view, "view");
+        return buildTrainingSet(view.id(), view.features(), examples);
+    }
+
+    /**
+     * Builds a training set against a pinned view version by name — the
+     * reproducible export a model records. An unpublished name or
+     * version throws rather than training on some other feature set.
+     */
+    public TrainingSet trainingSet(String viewName, int version, List<LabelledExample> examples) {
+        FeatureView view = requireView(viewName, version);
+        return buildTrainingSet(view.id(), view.features(), examples);
+    }
+
+    private TrainingSet buildTrainingSet(
+            String viewId, List<String> featureNames, List<LabelledExample> examples) {
+        Objects.requireNonNull(featureNames, "featureNames");
+        Objects.requireNonNull(examples, "examples");
+        if (featureNames.isEmpty()) {
+            throw new IllegalArgumentException("a training set needs at least one feature");
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (String featureName : featureNames) {
+            requireDefinition(featureName);
+            if (!seen.add(featureName)) {
+                throw new IllegalArgumentException(
+                        "duplicate feature '" + featureName + "' in training set");
+            }
+        }
+        List<TrainingRow> rows = new ArrayList<>(examples.size());
+        for (LabelledExample example : examples) {
+            Objects.requireNonNull(example, "example");
+            rows.add(new TrainingRow(
+                    example.entityId(),
+                    example.eventTime(),
+                    example.label(),
+                    assemble(example.entityId(), featureNames, example.eventTime())));
+        }
+        return new TrainingSet(viewId, featureNames, rows);
+    }
+
     // -------------------------------------------------------------- helpers
 
     private FeatureDef requireDefinition(String featureName) {
