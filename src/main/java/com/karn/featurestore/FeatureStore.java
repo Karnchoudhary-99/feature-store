@@ -1,5 +1,7 @@
 package com.karn.featurestore;
 
+import java.io.IOException;
+import java.io.Reader;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -269,6 +271,27 @@ public final class FeatureStore {
             }
         }
         return new BatchIngestResult(total, ingested, errors);
+    }
+
+    /** {@link #ingestCsv(String)} from a character stream (a file, say). */
+    public BatchIngestResult ingestCsv(Reader reader) throws IOException {
+        return ingestCsv(readAll(reader));
+    }
+
+    /** {@link #ingestJsonl(String)} from a character stream (a file, say). */
+    public BatchIngestResult ingestJsonl(Reader reader) throws IOException {
+        return ingestJsonl(readAll(reader));
+    }
+
+    private String readAll(Reader reader) throws IOException {
+        Objects.requireNonNull(reader, "reader");
+        StringBuilder out = new StringBuilder();
+        char[] buffer = new char[8192];
+        int read;
+        while ((read = reader.read(buffer)) != -1) {
+            out.append(buffer, 0, read);
+        }
+        return out.toString();
     }
 
     private String jsonString(Map<String, Object> row, String key) {
