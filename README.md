@@ -20,7 +20,11 @@ future one).
       ingestion with type validation, online latest-value serving
       with staleness, point-in-time historical lookup, and feature
       vector assembly with defaults for missing/stale values
-- [ ] Feature views: named, versioned feature sets a model pins to
+- [x] Feature views: named, versioned, ordered feature sets a model
+      pins to (`churn@v1`); append-only versions, pinned serving and
+      point-in-time training rows through one assembly path, and a
+      version diff that flags breaking changes (anything but a pure
+      append)
 - [ ] Batch ingestion from CSV/JSONL with per-row error reporting
 - [ ] Offline export: training-set builder joining labels to
       point-in-time features (no leakage by construction)
@@ -32,12 +36,13 @@ future one).
 ## Quick start
 
 ```bash
-gradle test   # 15 tests: registry, TTL, point-in-time, vectors
-gradle run    # demo: a point-in-time training row vs a served vector
+gradle test   # 26 tests: registry, TTL, point-in-time, vectors, views
+gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
-[docs/core.md](docs/core.md).
+[docs/core.md](docs/core.md); view versioning and the breaking-change
+rule are in [docs/views.md](docs/views.md).
 
 ## Design notes
 
@@ -46,6 +51,10 @@ Core semantics (definitions, TTL boundary, leakage rule) are in
   to hide.
 - Timestamps are explicit everywhere (`Instant`); nothing reads the
   wall clock behind your back, which keeps tests deterministic.
+- A model pins a view version (`churn@v1`), not a feature list it
+  hopes stays put: versions are append-only, and the diff between
+  versions says plainly whether adopting the new one breaks a
+  positional consumer.
 - Missing or stale is a first-class answer, not an exception:
   vector assembly substitutes the feature's declared default and
   reports which entries were defaulted.
