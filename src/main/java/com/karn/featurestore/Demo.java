@@ -17,9 +17,21 @@ public final class Demo {
         store.register(new FeatureDef("txn_count_7d", FeatureType.NUMERIC, 0, Duration.ofDays(7)));
         store.register(new FeatureDef("plan", FeatureType.CATEGORICAL, "free"));
         store.register(new FeatureDef("is_active", FeatureType.BOOLEAN, false));
+        store.register(new FeatureDef("spend_7d", FeatureType.NUMERIC, 0, Duration.ofDays(7)));
+        // Derived, never ingested: computed from its inputs at read
+        // time, online and point-in-time through the same path.
+        store.registerDerived(new DerivedFeature(
+                new FeatureDef("avg_txn_value", FeatureType.NUMERIC, 0),
+                List.of("spend_7d", "txn_count_7d"),
+                Transformations.ratio("spend_7d", "txn_count_7d")));
+        store.registerDerived(new DerivedFeature(
+                new FeatureDef("is_high_value", FeatureType.BOOLEAN, false),
+                List.of("avg_txn_value"),
+                Transformations.isAtLeast("avg_txn_value", 50)));
 
         store.ingest("user-42", "plan", "free", dec1);
         store.ingest("user-42", "txn_count_7d", 12, dec1.plus(Duration.ofDays(2)));
+        store.ingest("user-42", "spend_7d", 120, dec1.plus(Duration.ofDays(2)));
         store.ingest("user-42", "is_active", true, dec1.plus(Duration.ofDays(2)));
         store.ingest("user-42", "plan", "pro", dec1.plus(Duration.ofDays(10)));
 
@@ -80,5 +92,17 @@ public final class Demo {
                 + "txn_count_7d defaulted in " + training.defaultedCounts().get("txn_count_7d"));
         System.out.print(TrainingSetExport.toCsv(training));
 
+        // Derived features: avg_txn_value = spend_7d / txn_count_7d,
+        // is_high_value chains off it. On Dec 5 both inputs are fresh;
+        // by Dec 20 they are stale, so the derived values default —
+        // named as defaulted, never computed from substitutes.
+        for (Instant when : List.of(dec5, dec20)) {
+            FeatureVector derived = store.vector("user-42",
+                    List.of("avg_txn_value", "is_high_value"), when);
+            System.out.println("Derived vector on " + when.toString().substring(0, 10) + ":");
+            derived.values().forEach((name, value) -> System.out.println(
+                    "  " + name + " = " + value
+                            + (derived.wasDefaulted(name) ? "  (default)" : "")));
+        }
     }
 }
