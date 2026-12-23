@@ -217,11 +217,53 @@ public final class FeatureStore {
      */
     public FeatureVector vector(String entityId, List<String> featureNames, Instant now) {
         Objects.requireNonNull(featureNames, "featureNames");
+        return assemble(entityId, featureNames, now);
+    }
+
+    /**
+     * Point-in-time vector: the same assembly as {@link #vector}, but
+     * every feature read as of {@code instant} — the training-row twin
+     * of the served vector, built by the identical code path so the
+     * two cannot skew.
+     */
+    public FeatureVector vectorAsOf(String entityId, List<String> featureNames, Instant instant) {
+        Objects.requireNonNull(featureNames, "featureNames");
+        return assemble(entityId, featureNames, instant);
+    }
+
+    /** Serves exactly the features of {@code view}, in view order. */
+    public FeatureVector vector(String entityId, FeatureView view, Instant now) {
+        Objects.requireNonNull(view, "view");
+        return assemble(entityId, view.features(), now);
+    }
+
+    /** The point-in-time twin of {@link #vector(String, FeatureView, Instant)}. */
+    public FeatureVector vectorAsOf(String entityId, FeatureView view, Instant instant) {
+        Objects.requireNonNull(view, "view");
+        return assemble(entityId, view.features(), instant);
+    }
+
+    /**
+     * Serves a pinned view version by name — what a deployed model
+     * calls. An unpublished name or version throws rather than
+     * silently serving some other feature set.
+     */
+    public FeatureVector vector(String entityId, String viewName, int version, Instant now) {
+        return assemble(entityId, requireView(viewName, version).features(), now);
+    }
+
+    /** The point-in-time twin of the pinned-version {@link #vector}. */
+    public FeatureVector vectorAsOf(String entityId, String viewName, int version, Instant instant) {
+        return assemble(entityId, requireView(viewName, version).features(), instant);
+    }
+
+    private FeatureVector assemble(String entityId, List<String> featureNames, Instant instant) {
+        Objects.requireNonNull(instant, "instant");
         Map<String, Object> values = new LinkedHashMap<>();
         Set<String> defaulted = new LinkedHashSet<>();
         for (String featureName : featureNames) {
             FeatureDef def = requireDefinition(featureName);
-            Optional<FeatureValue> served = online(entityId, featureName, now);
+            Optional<FeatureValue> served = asOf(entityId, featureName, instant);
             if (served.isPresent()) {
                 values.put(featureName, served.get().value());
             } else {
