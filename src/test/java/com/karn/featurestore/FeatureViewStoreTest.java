@@ -62,13 +62,13 @@ class FeatureViewStoreTest {
                 List.of("txn_count_7d", "plan", "is_active")));
 
         FeatureVector pinned = store.vector("u1", "churn", 1, T0.plus(Duration.ofDays(1)));
-        assertEquals(List.of("plan", "is_active"), List.copyOf(pinned.values().keySet()));
+        assertEquals(List.of("plan", "is_active"), pinned.names());
+        assertEquals(2, pinned.size());
         assertEquals("pro", pinned.get("plan"));
 
         FeatureVector latest = store.vector("u1", store.view("churn").orElseThrow(),
                 T0.plus(Duration.ofDays(1)));
-        assertEquals(List.of("txn_count_7d", "plan", "is_active"),
-                List.copyOf(latest.values().keySet()));
+        assertEquals(List.of("txn_count_7d", "plan", "is_active"), latest.names());
         assertEquals(9.0, latest.get("txn_count_7d"));
     }
 
