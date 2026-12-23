@@ -35,6 +35,8 @@ import java.util.TreeMap;
 public final class FeatureStore {
 
     private final Map<String, FeatureDef> definitions = new LinkedHashMap<>();
+    /** viewName -> version -> view, versions ascending */
+    private final Map<String, NavigableMap<Integer, FeatureView>> views = new LinkedHashMap<>();
     /** entityId -> featureName -> eventTime -> value */
     private final Map<String, Map<String, NavigableMap<Instant, Object>>> history =
             new LinkedHashMap<>();
@@ -66,6 +68,78 @@ public final class FeatureStore {
     /** Entity ids that have at least one ingested value. */
     public Set<String> entityIds() {
         return Collections.unmodifiableSet(new LinkedHashSet<>(history.keySet()));
+    }
+
+
+    // ---------------------------------------------------------------- views
+
+    /**
+     * Publishes a feature view. Every feature it names must already be
+     * registered — a view may not promise a feature the store cannot
+     * serve. Versions are append-only: the new version must be higher
+     * than every existing version of the name, so a published version
+     * (which a model may be pinned to) can never be rewritten or
+     * backfilled underneath its consumers.
+     */
+    public void registerView(FeatureView view) {
+        Objects.requireNonNull(view, "view");
+        for (String featureName : view.features()) {
+            if (!definitions.containsKey(featureName)) {
+                throw new IllegalArgumentException(
+                        "view " + view.id() + " names unknown feature '" + featureName
+                                + "'; register the feature first");
+            }
+        }
+        NavigableMap<Integer, FeatureView> versions =
+                views.computeIfAbsent(view.name(), name -> new TreeMap<>());
+        if (!versions.isEmpty() && view.version() <= versions.lastKey()) {
+            throw new IllegalStateException(
+                    "view '" + view.name() + "' is already at v" + versions.lastKey()
+                            + "; versions are append-only, publish v" + (versions.lastKey() + 1)
+                            + " or higher instead of v" + view.version());
+        }
+        versions.put(view.version(), view);
+    }
+
+    /** The newest published version of a view, if any. */
+    public Optional<FeatureView> view(String viewName) {
+        NavigableMap<Integer, FeatureView> versions = views.get(viewName);
+        return versions == null || versions.isEmpty()
+                ? Optional.empty()
+                : Optional.of(versions.lastEntry().getValue());
+    }
+
+    /** One exact published version — the lookup a pinned model uses. */
+    public Optional<FeatureView> view(String viewName, int version) {
+        NavigableMap<Integer, FeatureView> versions = views.get(viewName);
+        return versions == null
+                ? Optional.empty()
+                : Optional.ofNullable(versions.get(version));
+    }
+
+    /** View names, in first-publication order. */
+    public List<String> viewNames() {
+        return List.copyOf(views.keySet());
+    }
+
+    /** Published versions of a view, ascending; empty for unknown names. */
+    public List<Integer> viewVersions(String viewName) {
+        NavigableMap<Integer, FeatureView> versions = views.get(viewName);
+        return versions == null ? List.of() : List.copyOf(versions.keySet());
+    }
+
+    /** Every published version of a view, oldest first. */
+    public List<FeatureView> views(String viewName) {
+        NavigableMap<Integer, FeatureView> versions = views.get(viewName);
+        return versions == null ? List.of() : List.copyOf(versions.values());
+    }
+
+    private FeatureView requireView(String viewName, int version) {
+        return view(viewName, version).orElseThrow(() -> new IllegalArgumentException(
+                "unknown view '" + viewName + "@v" + version + "'"
+                        + (views.containsKey(viewName)
+                                ? "; published versions are " + viewVersions(viewName)
+                                : "; no view named '" + viewName + "' is published")));
     }
 
     // ------------------------------------------------------------ ingestion
