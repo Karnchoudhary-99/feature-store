@@ -1,0 +1,41 @@
+# feature-store
+
+An ML feature store in Java — project #46 of the portfolio program.
+Models are only as good as the features they are served, and the
+classic production bug is training/serving skew: the value a model
+trains on is not the value it would have seen at prediction time.
+This store keeps one definition per feature and serves both sides
+from it: an online store for low-latency serving (latest value,
+with TTL staleness checks) and point-in-time-correct historical
+retrieval for training (the value as of any past instant, never a
+future one).
+
+> **Status:** in progress (started 2026-12-23). Java 17, no runtime
+> dependencies.
+
+## Roadmap
+
+- [ ] Core: feature definitions (numeric / categorical / boolean,
+      default value, TTL), a registry that rejects redefinition,
+      ingestion with type validation, online latest-value serving
+      with staleness, point-in-time historical lookup, and feature
+      vector assembly with defaults for missing/stale values
+- [ ] Feature views: named, versioned feature sets a model pins to
+- [ ] Batch ingestion from CSV/JSONL with per-row error reporting
+- [ ] Offline export: training-set builder joining labels to
+      point-in-time features (no leakage by construction)
+- [ ] Transformations: derived features computed from raw ones
+- [ ] HTTP serving API + demo
+- [ ] Persistence: snapshot save/load of the whole store
+- [ ] Freshness monitoring: per-feature staleness/coverage report
+
+## Design notes
+
+- One definition, both sides: online serving and historical
+  retrieval read the same append-only history, so skew has nowhere
+  to hide.
+- Timestamps are explicit everywhere (`Instant`); nothing reads the
+  wall clock behind your back, which keeps tests deterministic.
+- Missing or stale is a first-class answer, not an exception:
+  vector assembly substitutes the feature's declared default and
+  reports which entries were defaulted.

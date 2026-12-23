@@ -1,0 +1,8 @@
+# Gradle / Java build outputs
+.gradle/
+build/
+out/
+*.class
+
+# Local environment
+.env
