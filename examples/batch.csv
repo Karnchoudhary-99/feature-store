@@ -1,0 +1,7 @@
+entity_id,feature,value,event_time
+user-42,plan,free,2026-12-01T00:00:00Z
+user-42,txn_count_7d,12,2026-12-03T00:00:00Z
+user-42,is_active,true,2026-12-03T00:00:00Z
+user-42,plan,"pro, annual",2026-12-11T00:00:00Z
+user-43,plan,free,2026-12-01T00:00:00Z
+user-43,txn_count_7d,many,2026-12-03T00:00:00Z

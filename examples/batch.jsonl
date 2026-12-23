@@ -1,0 +1,5 @@
+{"entity_id":"user-42","feature":"plan","value":"free","event_time":"2026-12-01T00:00:00Z"}
+{"entity_id":"user-42","feature":"txn_count_7d","value":12,"event_time":"2026-12-03T00:00:00Z"}
+{"entity_id":"user-42","feature":"is_active","value":true,"event_time":"2026-12-03T00:00:00Z"}
+{"entity_id":"user-42","feature":"plan","value":"pro","event_time":"2026-12-11T00:00:00Z"}
+{"entity_id":"user-43","feature":"plan","value":"free","event_time":"2026-12-01T00:00:00Z"}
