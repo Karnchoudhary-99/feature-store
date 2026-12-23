@@ -107,6 +107,20 @@ class BatchIngestJsonlTest {
     }
 
     @Test
+    void readerOverloadsReadWholeStreams() throws Exception {
+        BatchIngestResult csv = store.ingestCsv(new java.io.StringReader("""
+                entity_id,feature,value,event_time
+                user-42,plan,free,2026-12-01T00:00:00Z
+                """));
+        BatchIngestResult jsonl = store.ingestJsonl(new java.io.StringReader("""
+                {"entity_id":"user-42","feature":"plan","value":"pro","event_time":"2026-12-10T00:00:00Z"}
+                """));
+        assertTrue(csv.allIngested(), csv.summary());
+        assertTrue(jsonl.allIngested(), jsonl.summary());
+        assertEquals("pro", store.latest("user-42", "plan").orElseThrow().value());
+    }
+
+    @Test
     void csvAndJsonlLandInTheSameHistory() {
         store.ingestCsv("""
                 entity_id,feature,value,event_time
