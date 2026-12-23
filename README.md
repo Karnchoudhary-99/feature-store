@@ -34,7 +34,13 @@ future one).
       leakage by construction), pinned to a view version, with
       per-feature defaulted/coverage stats and CSV/JSONL export that
       keeps the defaulted markers
-- [ ] Transformations: derived features computed from raw ones
+- [x] Transformations: derived features computed from raw ones at
+      read time (ratio/difference/sum/product/log1p/clamp/threshold/
+      category-map built in, lambdas for the rest), inputs resolved
+      point-in-time so training cannot leak, missing/stale input or
+      a bad transformation defaults visibly instead of fabricating
+      a value, and derived features feed views, training sets and
+      further derived features
 - [ ] HTTP serving API + demo
 - [ ] Persistence: snapshot save/load of the whole store
 - [ ] Freshness monitoring: per-feature staleness/coverage report
@@ -42,9 +48,10 @@ future one).
 ## Quick start
 
 ```bash
-gradle test   # 49 tests: registry, TTL, point-in-time, vectors, views, batch, training sets
+gradle test   # 66 tests: registry, TTL, point-in-time, vectors, views, batch, training sets, derived
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
-              # CSV backfill with a reported bad row, exported training set
+              # CSV backfill with a reported bad row, exported training set,
+              # derived avg_txn_value fresh vs stale-defaulted
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
@@ -52,7 +59,9 @@ Core semantics (definitions, TTL boundary, leakage rule) are in
 rule are in [docs/views.md](docs/views.md); batch formats and
 partial-failure semantics are in [docs/batch.md](docs/batch.md), with
 sample files in [examples/](examples/); the training-set leakage rule
-and export formats are in [docs/training-set.md](docs/training-set.md).
+and export formats are in [docs/training-set.md](docs/training-set.md);
+derived-feature rules are in
+[docs/transformations.md](docs/transformations.md).
 
 ## Design notes
 
@@ -70,6 +79,9 @@ and export formats are in [docs/training-set.md](docs/training-set.md).
 - A training row is a served vector read at the label's instant, not
   a separate join that can drift: future values are invisible and TTL
   is judged then, so leakage has no code path to hide in.
+- A derived feature is computed, never ingested, and never computed
+  from substituted defaults: a missing or stale input defaults the
+  derived feature visibly, so no fabricated value looks real.
 - Missing or stale is a first-class answer, not an exception:
   vector assembly substitutes the feature's declared default and
   reports which entries were defaulted.
