@@ -25,6 +25,11 @@ public final class Demo {
 
         List<String> features = List.of("txn_count_7d", "plan", "is_active");
 
+        // The churn model pins churn@v1; v2 appends a feature later.
+        store.registerView(new FeatureView("churn", 1, List.of("plan", "is_active"),
+                "features the churn model was trained on"));
+        store.registerView(new FeatureView("churn", 2, List.of("plan", "is_active", "txn_count_7d")));
+
         Instant dec5 = dec1.plus(Duration.ofDays(5));
         System.out.println("Training row as of 2026-12-05 (point-in-time, no leakage):");
         for (String feature : features) {
@@ -32,10 +37,21 @@ public final class Demo {
                     + store.asOf("user-42", feature, dec5).map(FeatureValue::value).orElse("(default)"));
         }
 
+        FeatureViewDiff diff = store.view("churn", 1).orElseThrow()
+                .diffTo(store.view("churn", 2).orElseThrow());
+        System.out.println("View churn@v1 -> churn@v2: added " + diff.added()
+                + ", removed " + diff.removed() + ", breaking=" + diff.breaking()
+                + " (pure append, pinned models keep their slots)");
+
         Instant dec20 = dec1.plus(Duration.ofDays(20));
         FeatureVector served = store.vector("user-42", features, dec20);
         System.out.println("Served vector on 2026-12-20 (txn_count_7d is stale, defaulted):");
         served.values().forEach((name, value) -> System.out.println(
                 "  " + name + " = " + value + (served.wasDefaulted(name) ? "  (default)" : "")));
+
+        FeatureVector pinned = store.vector("user-42", "churn", 1, dec20);
+        System.out.println("Pinned churn@v1 vector on 2026-12-20 (v2 exists, v1 unchanged):");
+        pinned.values().forEach((name, value) -> System.out.println(
+                "  " + name + " = " + value + (pinned.wasDefaulted(name) ? "  (default)" : "")));
     }
 }
