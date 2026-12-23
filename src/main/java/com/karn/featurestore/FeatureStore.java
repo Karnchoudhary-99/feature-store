@@ -16,6 +16,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Function;
 
 /**
  * An in-memory ML feature store.
@@ -39,6 +40,8 @@ import java.util.TreeMap;
 public final class FeatureStore {
 
     private final Map<String, FeatureDef> definitions = new LinkedHashMap<>();
+    /** Derived features by name; their definitions also live in {@link #definitions}. */
+    private final Map<String, DerivedFeature> derived = new LinkedHashMap<>();
     /** viewName -> version -> view, versions ascending */
     private final Map<String, NavigableMap<Integer, FeatureView>> views = new LinkedHashMap<>();
     /** entityId -> featureName -> eventTime -> value */
@@ -67,6 +70,47 @@ public final class FeatureStore {
     /** Registered feature names, in registration order. */
     public List<String> featureNames() {
         return List.copyOf(definitions.keySet());
+    }
+
+    /**
+     * Registers a derived feature: a value computed from other
+     * features at read time, never ingested. Every input must already
+     * be registered (raw or derived), so a derived feature can build
+     * on earlier derived features but cycles are impossible — nothing
+     * can read a feature defined after it. The name joins the same
+     * immutable registry as raw features: views may name it, and it
+     * can never be redefined or later registered as raw.
+     */
+    public void registerDerived(DerivedFeature feature) {
+        Objects.requireNonNull(feature, "feature");
+        for (String input : feature.inputs()) {
+            if (!definitions.containsKey(input)) {
+                throw new IllegalArgumentException(
+                        "derived feature '" + feature.name() + "' reads unknown input '"
+                                + input + "'; register the input first");
+            }
+        }
+        if (definitions.putIfAbsent(feature.name(), feature.definition()) != null) {
+            throw new IllegalStateException(
+                    "feature '" + feature.name()
+                            + "' is already registered; definitions are immutable");
+        }
+        derived.put(feature.name(), feature);
+    }
+
+    /** Whether {@code featureName} is computed rather than ingested. */
+    public boolean isDerived(String featureName) {
+        return derived.containsKey(featureName);
+    }
+
+    /** The derived feature registered under {@code featureName}, if any. */
+    public Optional<DerivedFeature> derivedFeature(String featureName) {
+        return Optional.ofNullable(derived.get(featureName));
+    }
+
+    /** Derived feature names, in registration order. */
+    public List<String> derivedNames() {
+        return List.copyOf(derived.keySet());
     }
 
     /** Entity ids that have at least one ingested value. */
@@ -160,6 +204,12 @@ public final class FeatureStore {
             throw new IllegalArgumentException("entityId must not be blank");
         }
         FeatureDef def = requireDefinition(featureName);
+        if (derived.containsKey(featureName)) {
+            throw new IllegalArgumentException(
+                    "feature '" + featureName + "' is derived from "
+                            + derived.get(featureName).inputs()
+                            + " and cannot be ingested; ingest its inputs instead");
+        }
         Object normalized = def.type().normalize(featureName, value);
         history.computeIfAbsent(entityId, id -> new LinkedHashMap<>())
                 .computeIfAbsent(featureName, name -> new TreeMap<>())
@@ -416,9 +466,17 @@ public final class FeatureStore {
 
     // -------------------------------------------------------------- serving
 
-    /** The newest stored value, regardless of staleness. */
+    /**
+     * The newest stored value, regardless of staleness. For a derived
+     * feature, the value computed from each input's newest stored
+     * value, timestamped by the newest input that fed it.
+     */
     public Optional<FeatureValue> latest(String entityId, String featureName) {
         requireDefinition(featureName);
+        DerivedFeature feature = derived.get(featureName);
+        if (feature != null) {
+            return computeDerived(feature, input -> latest(entityId, input));
+        }
         NavigableMap<Instant, Object> values = valuesFor(entityId, featureName);
         if (values == null || values.isEmpty()) {
             return Optional.empty();
@@ -446,6 +504,15 @@ public final class FeatureStore {
     public Optional<FeatureValue> asOf(String entityId, String featureName, Instant instant) {
         Objects.requireNonNull(instant, "instant");
         FeatureDef def = requireDefinition(featureName);
+        DerivedFeature feature = derived.get(featureName);
+        if (feature != null) {
+            // Inputs resolved at the same instant, each under its own
+            // TTL: a derived training value is exactly what serving
+            // would have computed then, and a future input cannot leak
+            // into it. Freshness is inherited, so the derived
+            // definition's own TTL does not apply.
+            return computeDerived(feature, input -> asOf(entityId, input, instant));
+        }
         NavigableMap<Instant, Object> values = valuesFor(entityId, featureName);
         if (values == null) {
             return Optional.empty();
@@ -459,6 +526,44 @@ public final class FeatureStore {
             return Optional.empty();
         }
         return Optional.of(new FeatureValue(entry.getValue(), entry.getKey()));
+    }
+
+    /**
+     * Computes a derived feature from inputs resolved by
+     * {@code resolver} (latest, or as-of one instant — the same code
+     * either way, so the two cannot skew; derived inputs recurse).
+     * Any missing or stale input makes the derived feature
+     * unavailable: computing from a substituted default would
+     * fabricate a value that looks real. A transformation that
+     * throws, or returns a value that does not fit the declared type,
+     * is likewise unavailable rather than fatal — vector assembly
+     * substitutes the declared default and names it as defaulted, so
+     * one bad derivation cannot take down the whole view. The result
+     * is timestamped by the newest input that fed it.
+     */
+    private Optional<FeatureValue> computeDerived(
+            DerivedFeature feature, Function<String, Optional<FeatureValue>> resolver) {
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        Instant newestInput = null;
+        for (String input : feature.inputs()) {
+            Optional<FeatureValue> resolved = resolver.apply(input);
+            if (resolved.isEmpty()) {
+                return Optional.empty();
+            }
+            inputs.put(input, resolved.get().value());
+            if (newestInput == null || resolved.get().eventTime().isAfter(newestInput)) {
+                newestInput = resolved.get().eventTime();
+            }
+        }
+        Object computed;
+        try {
+            computed = feature.definition().type().normalize(
+                    feature.name(),
+                    feature.transformation().apply(Collections.unmodifiableMap(inputs)));
+        } catch (RuntimeException unavailable) {
+            return Optional.empty();
+        }
+        return Optional.of(new FeatureValue(computed, newestInput));
     }
 
     /**
