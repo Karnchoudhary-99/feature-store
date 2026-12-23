@@ -218,6 +218,69 @@ public final class FeatureStore {
         return new BatchIngestResult(total, ingested, errors);
     }
 
+    /**
+     * Batch-ingests JSONL: one flat JSON object per line,
+     * {@code {"entity_id":"user-42","feature":"plan","value":"pro",
+     * "event_time":"2026-12-01T00:00:00Z"}}. {@code value} may be
+     * natively typed (number/boolean/string) or a string read against
+     * the feature's type, as in CSV; {@code event_time} is an ISO-8601
+     * instant string or epoch seconds (string or number). Blank lines
+     * are skipped.
+     *
+     * <p>As with CSV, good rows land even when neighbours are bad and
+     * every rejected row is reported with its 1-based line number.
+     * Unknown or missing keys reject the row — a typo'd key must not
+     * silently drop a field.
+     */
+    public BatchIngestResult ingestJsonl(String jsonl) {
+        Objects.requireNonNull(jsonl, "jsonl");
+        String[] lines = jsonl.split("\r\n|\r|\n", -1);
+        int total = 0;
+        int ingested = 0;
+        List<BatchIngestResult.RowError> errors = new ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            String raw = lines[i];
+            if (raw.isBlank()) {
+                continue;
+            }
+            total++;
+            try {
+                Map<String, Object> row = JsonLine.parseObject(raw);
+                for (String key : row.keySet()) {
+                    if (!Set.of("entity_id", "feature", "value", "event_time").contains(key)) {
+                        throw new IllegalArgumentException(
+                                "unknown key '" + key
+                                        + "' (expected entity_id,feature,value,event_time)");
+                    }
+                }
+                for (String key : List.of("entity_id", "feature", "value", "event_time")) {
+                    if (!row.containsKey(key)) {
+                        throw new IllegalArgumentException("missing key '" + key + "'");
+                    }
+                }
+                applyBatchRow(
+                        jsonString(row, "entity_id"),
+                        jsonString(row, "feature"),
+                        row.get("value"),
+                        row.get("event_time"));
+                ingested++;
+            } catch (IllegalArgumentException e) {
+                errors.add(new BatchIngestResult.RowError(i + 1, raw, e.getMessage()));
+            }
+        }
+        return new BatchIngestResult(total, ingested, errors);
+    }
+
+    private String jsonString(Map<String, Object> row, String key) {
+        Object value = row.get(key);
+        if (!(value instanceof String s)) {
+            throw new IllegalArgumentException(
+                    "'" + key + "' must be a string, got "
+                            + (value == null ? "null" : value.getClass().getSimpleName()));
+        }
+        return s;
+    }
+
     private Map<String, Integer> csvHeader(String raw) {
         List<String> names = CsvLine.parse(raw);
         Map<String, Integer> columns = new LinkedHashMap<>();
