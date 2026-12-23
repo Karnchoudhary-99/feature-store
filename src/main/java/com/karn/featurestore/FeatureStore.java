@@ -39,6 +39,8 @@ import java.util.TreeMap;
 public final class FeatureStore {
 
     private final Map<String, FeatureDef> definitions = new LinkedHashMap<>();
+    /** Derived features by name; their definitions also live in {@link #definitions}. */
+    private final Map<String, DerivedFeature> derived = new LinkedHashMap<>();
     /** viewName -> version -> view, versions ascending */
     private final Map<String, NavigableMap<Integer, FeatureView>> views = new LinkedHashMap<>();
     /** entityId -> featureName -> eventTime -> value */
@@ -67,6 +69,47 @@ public final class FeatureStore {
     /** Registered feature names, in registration order. */
     public List<String> featureNames() {
         return List.copyOf(definitions.keySet());
+    }
+
+    /**
+     * Registers a derived feature: a value computed from other
+     * features at read time, never ingested. Every input must already
+     * be registered (raw or derived), so a derived feature can build
+     * on earlier derived features but cycles are impossible — nothing
+     * can read a feature defined after it. The name joins the same
+     * immutable registry as raw features: views may name it, and it
+     * can never be redefined or later registered as raw.
+     */
+    public void registerDerived(DerivedFeature feature) {
+        Objects.requireNonNull(feature, "feature");
+        for (String input : feature.inputs()) {
+            if (!definitions.containsKey(input)) {
+                throw new IllegalArgumentException(
+                        "derived feature '" + feature.name() + "' reads unknown input '"
+                                + input + "'; register the input first");
+            }
+        }
+        if (definitions.putIfAbsent(feature.name(), feature.definition()) != null) {
+            throw new IllegalStateException(
+                    "feature '" + feature.name()
+                            + "' is already registered; definitions are immutable");
+        }
+        derived.put(feature.name(), feature);
+    }
+
+    /** Whether {@code featureName} is computed rather than ingested. */
+    public boolean isDerived(String featureName) {
+        return derived.containsKey(featureName);
+    }
+
+    /** The derived feature registered under {@code featureName}, if any. */
+    public Optional<DerivedFeature> derivedFeature(String featureName) {
+        return Optional.ofNullable(derived.get(featureName));
+    }
+
+    /** Derived feature names, in registration order. */
+    public List<String> derivedNames() {
+        return List.copyOf(derived.keySet());
     }
 
     /** Entity ids that have at least one ingested value. */
@@ -160,6 +203,12 @@ public final class FeatureStore {
             throw new IllegalArgumentException("entityId must not be blank");
         }
         FeatureDef def = requireDefinition(featureName);
+        if (derived.containsKey(featureName)) {
+            throw new IllegalArgumentException(
+                    "feature '" + featureName + "' is derived from "
+                            + derived.get(featureName).inputs()
+                            + " and cannot be ingested; ingest its inputs instead");
+        }
         Object normalized = def.type().normalize(featureName, value);
         history.computeIfAbsent(entityId, id -> new LinkedHashMap<>())
                 .computeIfAbsent(featureName, name -> new TreeMap<>())
