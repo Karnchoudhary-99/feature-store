@@ -67,5 +67,18 @@ public final class Demo {
                 "  line " + error.line() + " rejected: " + error.message()));
         System.out.println("  user-43 plan = "
                 + store.latest("user-43", "plan").map(FeatureValue::value).orElse("(none)"));
+        // Offline export: labels joined to the features that were true
+        // when each label was observed — the Dec 11 plan upgrade cannot
+        // leak into the Dec 6 row, and the unknown user is defaulted,
+        // visibly, instead of dropped.
+        TrainingSet training = store.trainingSet("churn", 2, List.of(
+                new LabelledExample("user-42", dec5, false),
+                new LabelledExample("user-42", dec20, true),
+                new LabelledExample("user-99", dec5, true)));
+        System.out.println("Training set " + training.viewId() + ": " + training.size()
+                + " rows, " + training.fullyObservedRows() + " fully observed, "
+                + "txn_count_7d defaulted in " + training.defaultedCounts().get("txn_count_7d"));
+        System.out.print(TrainingSetExport.toCsv(training));
+
     }
 }

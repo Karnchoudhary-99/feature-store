@@ -29,8 +29,11 @@ future one).
       header/key validation, values coerced against the registered
       type, good rows land even when neighbours are bad, and every
       rejected row is reported with its line number for fix-and-replay
-- [ ] Offline export: training-set builder joining labels to
-      point-in-time features (no leakage by construction)
+- [x] Offline export: training-set builder joining labels to
+      point-in-time features through the serving assembly path (no
+      leakage by construction), pinned to a view version, with
+      per-feature defaulted/coverage stats and CSV/JSONL export that
+      keeps the defaulted markers
 - [ ] Transformations: derived features computed from raw ones
 - [ ] HTTP serving API + demo
 - [ ] Persistence: snapshot save/load of the whole store
@@ -39,16 +42,17 @@ future one).
 ## Quick start
 
 ```bash
-gradle test   # 39 tests: registry, TTL, point-in-time, vectors, views, batch
+gradle test   # 49 tests: registry, TTL, point-in-time, vectors, views, batch, training sets
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
-              # CSV backfill with a reported bad row
+              # CSV backfill with a reported bad row, exported training set
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
 [docs/core.md](docs/core.md); view versioning and the breaking-change
 rule are in [docs/views.md](docs/views.md); batch formats and
 partial-failure semantics are in [docs/batch.md](docs/batch.md), with
-sample files in [examples/](examples/).
+sample files in [examples/](examples/); the training-set leakage rule
+and export formats are in [docs/training-set.md](docs/training-set.md).
 
 ## Design notes
 
@@ -63,6 +67,9 @@ sample files in [examples/](examples/).
   positional consumer.
 - Batch loads are not all-or-nothing: one bad row in a backfill is
   reported by line number, not allowed to lose the other 99,999.
+- A training row is a served vector read at the label's instant, not
+  a separate join that can drift: future values are invisible and TTL
+  is judged then, so leakage has no code path to hide in.
 - Missing or stale is a first-class answer, not an exception:
   vector assembly substitutes the feature's declared default and
   reports which entries were defaulted.
