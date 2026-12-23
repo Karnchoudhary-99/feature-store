@@ -15,7 +15,7 @@ future one).
 
 ## Roadmap
 
-- [ ] Core: feature definitions (numeric / categorical / boolean,
+- [x] Core: feature definitions (numeric / categorical / boolean,
       default value, TTL), a registry that rejects redefinition,
       ingestion with type validation, online latest-value serving
       with staleness, point-in-time historical lookup, and feature
@@ -28,6 +28,16 @@ future one).
 - [ ] HTTP serving API + demo
 - [ ] Persistence: snapshot save/load of the whole store
 - [ ] Freshness monitoring: per-feature staleness/coverage report
+
+## Quick start
+
+```bash
+gradle test   # 15 tests: registry, TTL, point-in-time, vectors
+gradle run    # demo: a point-in-time training row vs a served vector
+```
+
+Core semantics (definitions, TTL boundary, leakage rule) are in
+[docs/core.md](docs/core.md).
 
 ## Design notes
 
