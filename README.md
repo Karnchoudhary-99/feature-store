@@ -25,7 +25,10 @@ future one).
       point-in-time training rows through one assembly path, and a
       version diff that flags breaking changes (anything but a pure
       append)
-- [ ] Batch ingestion from CSV/JSONL with per-row error reporting
+- [x] Batch ingestion from CSV/JSONL with per-row error reporting:
+      header/key validation, values coerced against the registered
+      type, good rows land even when neighbours are bad, and every
+      rejected row is reported with its line number for fix-and-replay
 - [ ] Offline export: training-set builder joining labels to
       point-in-time features (no leakage by construction)
 - [ ] Transformations: derived features computed from raw ones
@@ -36,13 +39,16 @@ future one).
 ## Quick start
 
 ```bash
-gradle test   # 26 tests: registry, TTL, point-in-time, vectors, views
-gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2
+gradle test   # 39 tests: registry, TTL, point-in-time, vectors, views, batch
+gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
+              # CSV backfill with a reported bad row
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
 [docs/core.md](docs/core.md); view versioning and the breaking-change
-rule are in [docs/views.md](docs/views.md).
+rule are in [docs/views.md](docs/views.md); batch formats and
+partial-failure semantics are in [docs/batch.md](docs/batch.md), with
+sample files in [examples/](examples/).
 
 ## Design notes
 
@@ -55,6 +61,8 @@ rule are in [docs/views.md](docs/views.md).
   hopes stays put: versions are append-only, and the diff between
   versions says plainly whether adopting the new one breaks a
   positional consumer.
+- Batch loads are not all-or-nothing: one bad row in a backfill is
+  reported by line number, not allowed to lose the other 99,999.
 - Missing or stale is a first-class answer, not an exception:
   vector assembly substitutes the feature's declared default and
   reports which entries were defaulted.

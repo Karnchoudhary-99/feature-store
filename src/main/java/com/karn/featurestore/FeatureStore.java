@@ -1,7 +1,11 @@
 package com.karn.featurestore;
 
+import java.io.IOException;
+import java.io.Reader;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -160,6 +164,254 @@ public final class FeatureStore {
         history.computeIfAbsent(entityId, id -> new LinkedHashMap<>())
                 .computeIfAbsent(featureName, name -> new TreeMap<>())
                 .put(eventTime, normalized);
+    }
+
+    /**
+     * Batch-ingests CSV: a header row naming exactly
+     * {@code entity_id,feature,value,event_time} (any order), then one
+     * row per value. {@code event_time} is an ISO-8601 instant
+     * ({@code 2026-12-01T00:00:00Z}) or epoch seconds; {@code value} is
+     * read against the feature's registered type (numbers for numeric,
+     * {@code true}/{@code false} for boolean, text for categorical —
+     * quote it to carry commas). Blank lines are skipped.
+     *
+     * <p>Good rows land even when neighbours are bad: every rejected
+     * row comes back in the result with its 1-based line number and
+     * the reason. A missing/unknown/duplicated header column is a
+     * file-level error and throws, since no row could be read safely.
+     */
+    public BatchIngestResult ingestCsv(String csv) {
+        Objects.requireNonNull(csv, "csv");
+        String[] lines = csv.split("\r\n|\r|\n", -1);
+        Map<String, Integer> columns = null;
+        int total = 0;
+        int ingested = 0;
+        List<BatchIngestResult.RowError> errors = new ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            String raw = lines[i];
+            if (raw.isBlank()) {
+                continue;
+            }
+            if (columns == null) {
+                columns = csvHeader(raw);
+                continue;
+            }
+            total++;
+            try {
+                List<String> fields = CsvLine.parse(raw);
+                if (fields.size() != columns.size()) {
+                    throw new IllegalArgumentException(
+                            "expected " + columns.size() + " fields, got " + fields.size());
+                }
+                applyBatchRow(
+                        fields.get(columns.get("entity_id")),
+                        fields.get(columns.get("feature")),
+                        fields.get(columns.get("value")),
+                        fields.get(columns.get("event_time")));
+                ingested++;
+            } catch (IllegalArgumentException e) {
+                errors.add(new BatchIngestResult.RowError(i + 1, raw, e.getMessage()));
+            }
+        }
+        if (columns == null) {
+            throw new IllegalArgumentException(
+                    "CSV input has no header row (expected entity_id,feature,value,event_time)");
+        }
+        return new BatchIngestResult(total, ingested, errors);
+    }
+
+    /**
+     * Batch-ingests JSONL: one flat JSON object per line,
+     * {@code {"entity_id":"user-42","feature":"plan","value":"pro",
+     * "event_time":"2026-12-01T00:00:00Z"}}. {@code value} may be
+     * natively typed (number/boolean/string) or a string read against
+     * the feature's type, as in CSV; {@code event_time} is an ISO-8601
+     * instant string or epoch seconds (string or number). Blank lines
+     * are skipped.
+     *
+     * <p>As with CSV, good rows land even when neighbours are bad and
+     * every rejected row is reported with its 1-based line number.
+     * Unknown or missing keys reject the row — a typo'd key must not
+     * silently drop a field.
+     */
+    public BatchIngestResult ingestJsonl(String jsonl) {
+        Objects.requireNonNull(jsonl, "jsonl");
+        String[] lines = jsonl.split("\r\n|\r|\n", -1);
+        int total = 0;
+        int ingested = 0;
+        List<BatchIngestResult.RowError> errors = new ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            String raw = lines[i];
+            if (raw.isBlank()) {
+                continue;
+            }
+            total++;
+            try {
+                Map<String, Object> row = JsonLine.parseObject(raw);
+                for (String key : row.keySet()) {
+                    if (!Set.of("entity_id", "feature", "value", "event_time").contains(key)) {
+                        throw new IllegalArgumentException(
+                                "unknown key '" + key
+                                        + "' (expected entity_id,feature,value,event_time)");
+                    }
+                }
+                for (String key : List.of("entity_id", "feature", "value", "event_time")) {
+                    if (!row.containsKey(key)) {
+                        throw new IllegalArgumentException("missing key '" + key + "'");
+                    }
+                }
+                applyBatchRow(
+                        jsonString(row, "entity_id"),
+                        jsonString(row, "feature"),
+                        row.get("value"),
+                        row.get("event_time"));
+                ingested++;
+            } catch (IllegalArgumentException e) {
+                errors.add(new BatchIngestResult.RowError(i + 1, raw, e.getMessage()));
+            }
+        }
+        return new BatchIngestResult(total, ingested, errors);
+    }
+
+    /** {@link #ingestCsv(String)} from a character stream (a file, say). */
+    public BatchIngestResult ingestCsv(Reader reader) throws IOException {
+        return ingestCsv(readAll(reader));
+    }
+
+    /** {@link #ingestJsonl(String)} from a character stream (a file, say). */
+    public BatchIngestResult ingestJsonl(Reader reader) throws IOException {
+        return ingestJsonl(readAll(reader));
+    }
+
+    private String readAll(Reader reader) throws IOException {
+        Objects.requireNonNull(reader, "reader");
+        StringBuilder out = new StringBuilder();
+        char[] buffer = new char[8192];
+        int read;
+        while ((read = reader.read(buffer)) != -1) {
+            out.append(buffer, 0, read);
+        }
+        return out.toString();
+    }
+
+    private String jsonString(Map<String, Object> row, String key) {
+        Object value = row.get(key);
+        if (!(value instanceof String s)) {
+            throw new IllegalArgumentException(
+                    "'" + key + "' must be a string, got "
+                            + (value == null ? "null" : value.getClass().getSimpleName()));
+        }
+        return s;
+    }
+
+    private Map<String, Integer> csvHeader(String raw) {
+        List<String> names = CsvLine.parse(raw);
+        Map<String, Integer> columns = new LinkedHashMap<>();
+        for (int i = 0; i < names.size(); i++) {
+            String name = names.get(i).strip();
+            if (!Set.of("entity_id", "feature", "value", "event_time").contains(name)) {
+                throw new IllegalArgumentException(
+                        "unknown CSV column '" + name
+                                + "' (expected entity_id,feature,value,event_time)");
+            }
+            if (columns.putIfAbsent(name, i) != null) {
+                throw new IllegalArgumentException("duplicate CSV column '" + name + "'");
+            }
+        }
+        if (columns.size() != 4) {
+            throw new IllegalArgumentException(
+                    "CSV header must name entity_id,feature,value,event_time; got " + names);
+        }
+        return columns;
+    }
+
+    /**
+     * Applies one batch row, converting the raw value against the
+     * feature's registered type. Throws {@link IllegalArgumentException}
+     * with a row-level message on any problem; the batch callers turn
+     * that into a {@link BatchIngestResult.RowError}.
+     */
+    private void applyBatchRow(String entityId, String featureName, Object rawValue,
+            Object rawEventTime) {
+        if (entityId == null || entityId.isBlank()) {
+            throw new IllegalArgumentException("entity_id must not be blank");
+        }
+        if (featureName == null || featureName.isBlank()) {
+            throw new IllegalArgumentException("feature must not be blank");
+        }
+        FeatureDef def = requireDefinition(featureName.strip());
+        Object value = coerceBatchValue(def, rawValue);
+        Instant eventTime = parseBatchEventTime(rawEventTime);
+        ingest(entityId.strip(), def.name(), value, eventTime);
+    }
+
+    private Object coerceBatchValue(FeatureDef def, Object raw) {
+        if (raw == null) {
+            throw new IllegalArgumentException(
+                    "feature '" + def.name() + "': value must not be null");
+        }
+        return switch (def.type()) {
+            case NUMERIC -> {
+                if (raw instanceof Number) {
+                    yield raw;
+                }
+                if (raw instanceof String s) {
+                    try {
+                        yield Double.parseDouble(s.strip());
+                    } catch (NumberFormatException e) {
+                        throw new IllegalArgumentException(
+                                "feature '" + def.name() + "' is NUMERIC and needs a number, got '"
+                                        + s + "'");
+                    }
+                }
+                throw new IllegalArgumentException(
+                        "feature '" + def.name() + "' is NUMERIC and needs a number, got "
+                                + raw.getClass().getSimpleName() + " (" + raw + ")");
+            }
+            case BOOLEAN -> {
+                if (raw instanceof Boolean) {
+                    yield raw;
+                }
+                if (raw instanceof String s
+                        && (s.strip().equalsIgnoreCase("true")
+                                || s.strip().equalsIgnoreCase("false"))) {
+                    yield Boolean.parseBoolean(s.strip());
+                }
+                throw new IllegalArgumentException(
+                        "feature '" + def.name() + "' is BOOLEAN and needs true/false, got '"
+                                + raw + "'");
+            }
+            case CATEGORICAL -> {
+                if (!(raw instanceof String)) {
+                    throw new IllegalArgumentException(
+                            "feature '" + def.name() + "' is CATEGORICAL and needs a string, got "
+                                    + raw.getClass().getSimpleName() + " (" + raw + ")");
+                }
+                yield raw;
+            }
+        };
+    }
+
+    private Instant parseBatchEventTime(Object raw) {
+        if (raw instanceof Number number) {
+            return Instant.ofEpochSecond(number.longValue());
+        }
+        if (raw instanceof String s) {
+            String text = s.strip();
+            try {
+                return Instant.parse(text);
+            } catch (DateTimeParseException notIso) {
+                try {
+                    return Instant.ofEpochSecond(Long.parseLong(text));
+                } catch (NumberFormatException notEpoch) {
+                    throw new IllegalArgumentException(
+                            "event_time must be an ISO-8601 instant or epoch seconds, got '"
+                                    + s + "'");
+                }
+            }
+        }
+        throw new IllegalArgumentException(
+                "event_time must be an ISO-8601 instant or epoch seconds, got '" + raw + "'");
     }
 
     // -------------------------------------------------------------- serving

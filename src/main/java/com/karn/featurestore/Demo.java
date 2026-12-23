@@ -53,5 +53,19 @@ public final class Demo {
         System.out.println("Pinned churn@v1 vector on 2026-12-20 (v2 exists, v1 unchanged):");
         pinned.values().forEach((name, value) -> System.out.println(
                 "  " + name + " = " + value + (pinned.wasDefaulted(name) ? "  (default)" : "")));
+
+        // A backfill arrives as CSV; one row is bad and is reported,
+        // not fatal — the good rows around it still land.
+        BatchIngestResult batch = store.ingestCsv("""
+                entity_id,feature,value,event_time
+                user-43,plan,free,2026-12-01T00:00:00Z
+                user-43,txn_count_7d,many,2026-12-03T00:00:00Z
+                user-43,is_active,true,2026-12-03T00:00:00Z
+                """);
+        System.out.println("CSV backfill: " + batch.summary());
+        batch.errors().forEach(error -> System.out.println(
+                "  line " + error.line() + " rejected: " + error.message()));
+        System.out.println("  user-43 plan = "
+                + store.latest("user-43", "plan").map(FeatureValue::value).orElse("(none)"));
     }
 }
