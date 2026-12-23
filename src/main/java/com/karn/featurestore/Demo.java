@@ -1,0 +1,41 @@
+package com.karn.featurestore;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+
+/**
+ * Runnable demo: one user, three features, and the two questions a
+ * feature store exists to answer — "what do we serve now?" and "what
+ * would the model have seen then?".
+ */
+public final class Demo {
+
+    public static void main(String[] args) {
+        Instant dec1 = Instant.parse("2026-12-01T00:00:00Z");
+        FeatureStore store = new FeatureStore();
+        store.register(new FeatureDef("txn_count_7d", FeatureType.NUMERIC, 0, Duration.ofDays(7)));
+        store.register(new FeatureDef("plan", FeatureType.CATEGORICAL, "free"));
+        store.register(new FeatureDef("is_active", FeatureType.BOOLEAN, false));
+
+        store.ingest("user-42", "plan", "free", dec1);
+        store.ingest("user-42", "txn_count_7d", 12, dec1.plus(Duration.ofDays(2)));
+        store.ingest("user-42", "is_active", true, dec1.plus(Duration.ofDays(2)));
+        store.ingest("user-42", "plan", "pro", dec1.plus(Duration.ofDays(10)));
+
+        List<String> features = List.of("txn_count_7d", "plan", "is_active");
+
+        Instant dec5 = dec1.plus(Duration.ofDays(5));
+        System.out.println("Training row as of 2026-12-05 (point-in-time, no leakage):");
+        for (String feature : features) {
+            System.out.println("  " + feature + " = "
+                    + store.asOf("user-42", feature, dec5).map(FeatureValue::value).orElse("(default)"));
+        }
+
+        Instant dec20 = dec1.plus(Duration.ofDays(20));
+        FeatureVector served = store.vector("user-42", features, dec20);
+        System.out.println("Served vector on 2026-12-20 (txn_count_7d is stale, defaulted):");
+        served.values().forEach((name, value) -> System.out.println(
+                "  " + name + " = " + value + (served.wasDefaulted(name) ? "  (default)" : "")));
+    }
+}
