@@ -75,6 +75,83 @@ public final class Transformations {
         };
     }
 
+    /**
+     * {@code log(1 + x)} — compresses heavy-tailed counts and amounts
+     * so a few huge values cannot dominate a model. Negative inputs
+     * are unavailable rather than silently producing NaN.
+     */
+    public static Transformation log1p(String name) {
+        Objects.requireNonNull(name, "name");
+        return inputs -> {
+            double value = numeric(inputs, name);
+            if (value < 0.0) {
+                throw new IllegalArgumentException(
+                        "log1p input '" + name + "' must not be negative, got " + value);
+            }
+            return Math.log1p(value);
+        };
+    }
+
+    /** Winsorizes {@code name} into {@code [min, max]}. */
+    public static Transformation clamp(String name, double min, double max) {
+        Objects.requireNonNull(name, "name");
+        if (!Double.isFinite(min) || !Double.isFinite(max) || min > max) {
+            throw new IllegalArgumentException(
+                    "clamp bounds must be finite with min <= max, got [" + min + ", " + max + "]");
+        }
+        return inputs -> Math.min(max, Math.max(min, numeric(inputs, name)));
+    }
+
+    /**
+     * Boolean flag: {@code name >= threshold} (exactly at the
+     * threshold counts). Declare the derived feature BOOLEAN.
+     */
+    public static Transformation isAtLeast(String name, double threshold) {
+        Objects.requireNonNull(name, "name");
+        if (!Double.isFinite(threshold)) {
+            throw new IllegalArgumentException(
+                    "threshold must be finite, got " + threshold);
+        }
+        return inputs -> numeric(inputs, name) >= threshold;
+    }
+
+    /**
+     * Maps a categorical input through a fixed table — plan to tier,
+     * country to region. A value with no entry yields {@code fallback}
+     * when one is given; with a {@code null} fallback it is
+     * unavailable, so a new category surfaces as a defaulted feature
+     * instead of being quietly bucketed. Declare the derived feature
+     * CATEGORICAL.
+     */
+    public static Transformation mapCategory(
+            String name, Map<String, String> mapping, String fallback) {
+        Objects.requireNonNull(name, "name");
+        Objects.requireNonNull(mapping, "mapping");
+        if (mapping.isEmpty()) {
+            throw new IllegalArgumentException("mapping must not be empty");
+        }
+        Map<String, String> copy = Map.copyOf(mapping);
+        return inputs -> {
+            Object value = inputs.get(name);
+            if (!(value instanceof String category)) {
+                throw new IllegalArgumentException(
+                        "input '" + name + "' must be categorical, got "
+                                + (value == null ? "no value (is it listed as an input?)"
+                                        : value.getClass().getSimpleName()
+                                                + " (" + value + ")"));
+            }
+            String mapped = copy.get(category);
+            if (mapped != null) {
+                return mapped;
+            }
+            if (fallback != null) {
+                return fallback;
+            }
+            throw new IllegalArgumentException(
+                    "no mapping for '" + name + "' value '" + category + "'");
+        };
+    }
+
     private static List<String> checkedNames(List<String> names) {
         Objects.requireNonNull(names, "names");
         if (names.isEmpty()) {
