@@ -35,6 +35,8 @@ import java.util.TreeMap;
 public final class FeatureStore {
 
     private final Map<String, FeatureDef> definitions = new LinkedHashMap<>();
+    /** viewName -> version -> view, versions ascending */
+    private final Map<String, NavigableMap<Integer, FeatureView>> views = new LinkedHashMap<>();
     /** entityId -> featureName -> eventTime -> value */
     private final Map<String, Map<String, NavigableMap<Instant, Object>>> history =
             new LinkedHashMap<>();
@@ -66,6 +68,78 @@ public final class FeatureStore {
     /** Entity ids that have at least one ingested value. */
     public Set<String> entityIds() {
         return Collections.unmodifiableSet(new LinkedHashSet<>(history.keySet()));
+    }
+
+
+    // ---------------------------------------------------------------- views
+
+    /**
+     * Publishes a feature view. Every feature it names must already be
+     * registered — a view may not promise a feature the store cannot
+     * serve. Versions are append-only: the new version must be higher
+     * than every existing version of the name, so a published version
+     * (which a model may be pinned to) can never be rewritten or
+     * backfilled underneath its consumers.
+     */
+    public void registerView(FeatureView view) {
+        Objects.requireNonNull(view, "view");
+        for (String featureName : view.features()) {
+            if (!definitions.containsKey(featureName)) {
+                throw new IllegalArgumentException(
+                        "view " + view.id() + " names unknown feature '" + featureName
+                                + "'; register the feature first");
+            }
+        }
+        NavigableMap<Integer, FeatureView> versions =
+                views.computeIfAbsent(view.name(), name -> new TreeMap<>());
+        if (!versions.isEmpty() && view.version() <= versions.lastKey()) {
+            throw new IllegalStateException(
+                    "view '" + view.name() + "' is already at v" + versions.lastKey()
+                            + "; versions are append-only, publish v" + (versions.lastKey() + 1)
+                            + " or higher instead of v" + view.version());
+        }
+        versions.put(view.version(), view);
+    }
+
+    /** The newest published version of a view, if any. */
+    public Optional<FeatureView> view(String viewName) {
+        NavigableMap<Integer, FeatureView> versions = views.get(viewName);
+        return versions == null || versions.isEmpty()
+                ? Optional.empty()
+                : Optional.of(versions.lastEntry().getValue());
+    }
+
+    /** One exact published version — the lookup a pinned model uses. */
+    public Optional<FeatureView> view(String viewName, int version) {
+        NavigableMap<Integer, FeatureView> versions = views.get(viewName);
+        return versions == null
+                ? Optional.empty()
+                : Optional.ofNullable(versions.get(version));
+    }
+
+    /** View names, in first-publication order. */
+    public List<String> viewNames() {
+        return List.copyOf(views.keySet());
+    }
+
+    /** Published versions of a view, ascending; empty for unknown names. */
+    public List<Integer> viewVersions(String viewName) {
+        NavigableMap<Integer, FeatureView> versions = views.get(viewName);
+        return versions == null ? List.of() : List.copyOf(versions.keySet());
+    }
+
+    /** Every published version of a view, oldest first. */
+    public List<FeatureView> views(String viewName) {
+        NavigableMap<Integer, FeatureView> versions = views.get(viewName);
+        return versions == null ? List.of() : List.copyOf(versions.values());
+    }
+
+    private FeatureView requireView(String viewName, int version) {
+        return view(viewName, version).orElseThrow(() -> new IllegalArgumentException(
+                "unknown view '" + viewName + "@v" + version + "'"
+                        + (views.containsKey(viewName)
+                                ? "; published versions are " + viewVersions(viewName)
+                                : "; no view named '" + viewName + "' is published")));
     }
 
     // ------------------------------------------------------------ ingestion
@@ -143,11 +217,53 @@ public final class FeatureStore {
      */
     public FeatureVector vector(String entityId, List<String> featureNames, Instant now) {
         Objects.requireNonNull(featureNames, "featureNames");
+        return assemble(entityId, featureNames, now);
+    }
+
+    /**
+     * Point-in-time vector: the same assembly as {@link #vector}, but
+     * every feature read as of {@code instant} — the training-row twin
+     * of the served vector, built by the identical code path so the
+     * two cannot skew.
+     */
+    public FeatureVector vectorAsOf(String entityId, List<String> featureNames, Instant instant) {
+        Objects.requireNonNull(featureNames, "featureNames");
+        return assemble(entityId, featureNames, instant);
+    }
+
+    /** Serves exactly the features of {@code view}, in view order. */
+    public FeatureVector vector(String entityId, FeatureView view, Instant now) {
+        Objects.requireNonNull(view, "view");
+        return assemble(entityId, view.features(), now);
+    }
+
+    /** The point-in-time twin of {@link #vector(String, FeatureView, Instant)}. */
+    public FeatureVector vectorAsOf(String entityId, FeatureView view, Instant instant) {
+        Objects.requireNonNull(view, "view");
+        return assemble(entityId, view.features(), instant);
+    }
+
+    /**
+     * Serves a pinned view version by name — what a deployed model
+     * calls. An unpublished name or version throws rather than
+     * silently serving some other feature set.
+     */
+    public FeatureVector vector(String entityId, String viewName, int version, Instant now) {
+        return assemble(entityId, requireView(viewName, version).features(), now);
+    }
+
+    /** The point-in-time twin of the pinned-version {@link #vector}. */
+    public FeatureVector vectorAsOf(String entityId, String viewName, int version, Instant instant) {
+        return assemble(entityId, requireView(viewName, version).features(), instant);
+    }
+
+    private FeatureVector assemble(String entityId, List<String> featureNames, Instant instant) {
+        Objects.requireNonNull(instant, "instant");
         Map<String, Object> values = new LinkedHashMap<>();
         Set<String> defaulted = new LinkedHashSet<>();
         for (String featureName : featureNames) {
             FeatureDef def = requireDefinition(featureName);
-            Optional<FeatureValue> served = online(entityId, featureName, now);
+            Optional<FeatureValue> served = asOf(entityId, featureName, instant);
             if (served.isPresent()) {
                 values.put(featureName, served.get().value());
             } else {

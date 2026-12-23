@@ -10,6 +10,15 @@ import java.util.Set;
  */
 public record FeatureVector(Map<String, Object> values, Set<String> defaulted) {
 
+    /** Feature names in vector (serving) order — the positional contract. */
+    public java.util.List<String> names() {
+        return java.util.List.copyOf(values.keySet());
+    }
+
+    public int size() {
+        return values.size();
+    }
+
     public Object get(String featureName) {
         return values.get(featureName);
     }
