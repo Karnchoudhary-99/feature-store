@@ -160,6 +160,19 @@ public final class Demo {
         System.out.println("Restored churn@v1 vector on 2026-12-20 matches original: "
                 + restored.vector("user-42", "churn", 1, dec20).values()
                         .equals(pinned.values()));
+
+        // Freshness monitoring: the same staleness serving defaults
+        // silently, named per feature across every known entity —
+        // txn/spend (and the derived values built on them) aged out,
+        // plan never goes stale. Point-in-time, so the report for a
+        // past incident rebuilds exactly.
+        FreshnessReport freshness = store.freshness(dec20);
+        System.out.println("Freshness report on "
+                + dec20.toString().substring(0, 10) + ":");
+        System.out.println(freshness.summary());
+        System.out.println("Alerts below 90% fresh: "
+                + freshness.alerts(0.9).stream()
+                        .map(FeatureFreshness::featureName).toList());
     }
 
     private static String get(HttpClient client, String url) throws Exception {

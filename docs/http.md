@@ -36,6 +36,8 @@ store's monitor and queue instead of racing.
 | `GET /entities/{id}/views/{name}?version=1&at=…` | a vector in pinned view order |
 | `POST /ingest` | one JSON row → `201 {"ingested":1}` |
 | `POST /ingest/batch?format=jsonl\|csv` | a batch body → counts plus per-row errors |
+| `GET /freshness?at=…` | per-feature staleness/coverage across every known entity; `view`+`version` scope to a pinned view |
+| `GET /freshness/{name}?at=…` | one feature's freshness row, or 404 |
 
 ## Serving semantics
 
@@ -80,6 +82,19 @@ semantics: good rows land, bad rows come back as
 `{"line":N,"message":"…"}` (CSV's header is line 1), and the
 response carries `total` / `ingested` / `rejected` counts. A bad
 CSV header is a file-level 400, since no row could be read safely.
+
+## Freshness semantics
+
+`GET /freshness` is the monitoring twin of serving: for each
+feature, how many known entities would be served a real value at
+`at` (default now), and how many are `stale`, `missing` or
+`unavailable` (derived transformation failing) — with rates,
+newest/oldest event times, median/max age, and the affected
+entity ids. It is point-in-time like serving, so a past `at`
+rebuilds the report for an incident. Scope it to what a deployed
+model reads with `?view=churn&version=1`; omit `version` for the
+latest, which the response names. Bucket rules are in
+[freshness.md](freshness.md).
 
 Runnable curl examples are in
 [examples/http.sh](../examples/http.sh).

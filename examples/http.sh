@@ -28,6 +28,12 @@ curl -s -X POST "$BASE/ingest" -H 'Content-Type: application/json' \
   -d '{"entity_id":"user-43","feature":"plan","value":"team","event_time":"2026-12-19T00:00:00Z"}'; echo
 curl -s "$BASE/entities/user-43/features?names=plan&at=2026-12-20T00:00:00Z"; echo
 
+# Freshness: per-feature staleness/coverage across all entities,
+# whole store, one feature, and scoped to a pinned view.
+curl -s "$BASE/freshness?at=2026-12-20T00:00:00Z"; echo
+curl -s "$BASE/freshness/txn_count_7d?at=2026-12-20T00:00:00Z"; echo
+curl -s "$BASE/freshness?view=churn&version=1&at=2026-12-20T00:00:00Z"; echo
+
 # Batch ingest: good rows land, bad rows are reported by line.
 curl -s -X POST "$BASE/ingest/batch?format=jsonl" -H 'Content-Type: application/x-ndjson' \
   --data-binary @examples/batch.jsonl; echo

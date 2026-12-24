@@ -52,17 +52,31 @@ future one).
       with line-numbered rejections and closing-count verification,
       atomic file save; derived transformations are re-supplied by
       name on restore because code does not serialize
-- [ ] Freshness monitoring: per-feature staleness/coverage report
+- [x] Freshness monitoring: per-feature staleness/coverage report
+      across every known entity, point-in-time (fresh / stale /
+      missing / unavailable buckets that agree with serving by
+      construction, derived features inheriting their inputs'),
+      scoped to a pinned view or the whole store, with alert
+      thresholds, over the library and HTTP
+- [ ] Distribution statistics and drift: per-feature numeric
+      summaries and categorical shares over a window, compared
+      between two windows so a shifting feature is visible before
+      the model degrades
+- [ ] CLI over a snapshot file: register, ingest, serve and report
+      freshness from the shell, so the store is usable without
+      writing Java
 
 ## Quick start
 
 ```bash
-gradle test   # 105 tests: registry, TTL, point-in-time, vectors, views, batch,
-              # training sets, derived, HTTP, snapshot round-trip/restore/file
+gradle test   # 126 tests: registry, TTL, point-in-time, vectors, views, batch,
+              # training sets, derived, HTTP, snapshot round-trip/restore/file,
+              # freshness buckets/derived/view/alerts and HTTP freshness
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
-              # store over HTTP, then snapshot capture + restore
+              # store over HTTP, snapshot capture + restore, then the
+              # freshness report with its alert list
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
@@ -72,7 +86,8 @@ partial-failure semantics are in [docs/batch.md](docs/batch.md), with
 sample files in [examples/](examples/); the training-set leakage rule
 and export formats are in [docs/training-set.md](docs/training-set.md);
 derived-feature rules are in
-[docs/transformations.md](docs/transformations.md); the snapshot
+[docs/transformations.md](docs/transformations.md); freshness
+buckets and alerts are in [docs/freshness.md](docs/freshness.md); the snapshot
 format and restore rules are in
 [docs/persistence.md](docs/persistence.md), with a checked-in example
 in [examples/snapshot.jsonl](examples/snapshot.jsonl); the HTTP routes
@@ -105,6 +120,11 @@ with curl examples in [examples/http.sh](examples/http.sh).
   verified, every rejection names its line, and a derived feature's
   transformation — code, not data — is re-supplied by name rather
   than invented or silently dropped.
+- Freshness monitoring is serving's population twin: the fresh
+  bucket is exactly the entities `asOf` would serve a real value,
+  so a stopped pipeline shows up as a coverage number instead of
+  silently defaulting every model call — and an empty store reads
+  0% fresh, never 100%.
 - The HTTP layer adds no second semantics: a served vector is the
   library vector with its defaulted names attached, batch ingestion
   keeps its per-row errors, and an unpublished view version is a

@@ -644,6 +644,191 @@ public final class FeatureStore {
     }
 
 
+    // --------------------------------------------------- freshness monitoring
+
+    /**
+     * Freshness of every registered feature across every known entity
+     * at {@code at}, in registration order. Point-in-time like
+     * {@link #asOf}: future values are invisible, a value exactly one
+     * TTL old is fresh, and a derived feature inherits its inputs'
+     * buckets — so the report says exactly where serving at that
+     * instant would substitute defaults, and why.
+     */
+    public FreshnessReport freshness(Instant at) {
+        return buildFreshnessReport("", featureNames(), at);
+    }
+
+    /** Freshness of the named features, in the order given. */
+    public FreshnessReport freshness(List<String> featureNames, Instant at) {
+        Objects.requireNonNull(featureNames, "featureNames");
+        if (featureNames.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "a freshness report needs at least one feature");
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (String featureName : featureNames) {
+            requireDefinition(featureName);
+            if (!seen.add(featureName)) {
+                throw new IllegalArgumentException(
+                        "duplicate feature '" + featureName + "' in freshness report");
+            }
+        }
+        return buildFreshnessReport("", featureNames, at);
+    }
+
+    /** Freshness of one feature across every known entity at {@code at}. */
+    public FeatureFreshness freshness(String featureName, Instant at) {
+        Objects.requireNonNull(at, "at");
+        return freshnessRow(featureName, at);
+    }
+
+    /** Freshness of exactly {@code view}'s features, in view order. */
+    public FreshnessReport freshness(FeatureView view, Instant at) {
+        Objects.requireNonNull(view, "view");
+        return buildFreshnessReport(view.id(), view.features(), at);
+    }
+
+    /**
+     * Freshness of a pinned view version by name — what a deployed
+     * model is actually being served. An unpublished name or version
+     * throws rather than silently reporting some other feature set.
+     */
+    public FreshnessReport freshness(String viewName, int version, Instant at) {
+        FeatureView view = requireView(viewName, version);
+        return buildFreshnessReport(view.id(), view.features(), at);
+    }
+
+    private FreshnessReport buildFreshnessReport(
+            String viewId, List<String> featureNames, Instant at) {
+        Objects.requireNonNull(at, "at");
+        List<FeatureFreshness> rows = new ArrayList<>(featureNames.size());
+        for (String featureName : featureNames) {
+            rows.add(freshnessRow(featureName, at));
+        }
+        return new FreshnessReport(at, viewId, history.size(), rows);
+    }
+
+    private FeatureFreshness freshnessRow(String featureName, Instant at) {
+        FeatureDef def = requireDefinition(featureName);
+        List<String> entityIds = new ArrayList<>(history.keySet());
+        Collections.sort(entityIds);
+        int fresh = 0;
+        int stale = 0;
+        int missing = 0;
+        int unavailable = 0;
+        List<String> staleIds = new ArrayList<>();
+        List<String> missingIds = new ArrayList<>();
+        List<String> unavailableIds = new ArrayList<>();
+        List<Instant> effectiveEvents = new ArrayList<>();
+        for (String entityId : entityIds) {
+            EntityFreshness judged = classify(entityId, featureName, at);
+            switch (judged.bucket()) {
+                case FRESH -> {
+                    fresh++;
+                    effectiveEvents.add(judged.effectiveEvent());
+                }
+                case STALE -> {
+                    stale++;
+                    staleIds.add(entityId);
+                    effectiveEvents.add(judged.effectiveEvent());
+                }
+                case MISSING -> {
+                    missing++;
+                    missingIds.add(entityId);
+                }
+                case UNAVAILABLE -> {
+                    unavailable++;
+                    unavailableIds.add(entityId);
+                }
+            }
+        }
+        Instant newest = null;
+        Instant oldest = null;
+        Duration medianAge = null;
+        Duration maxAge = null;
+        if (!effectiveEvents.isEmpty()) {
+            Collections.sort(effectiveEvents);
+            oldest = effectiveEvents.get(0);
+            newest = effectiveEvents.get(effectiveEvents.size() - 1);
+            List<Duration> ages = new ArrayList<>(effectiveEvents.size());
+            for (Instant event : effectiveEvents) {
+                ages.add(Duration.between(event, at));
+            }
+            Collections.sort(ages);
+            int middle = ages.size() / 2;
+            medianAge = ages.size() % 2 == 1
+                    ? ages.get(middle)
+                    : ages.get(middle - 1).plus(ages.get(middle)).dividedBy(2);
+            maxAge = ages.get(ages.size() - 1);
+        }
+        return new FeatureFreshness(
+                featureName, derived.containsKey(featureName), def.ttl(),
+                entityIds.size(), fresh, stale, missing, unavailable,
+                newest, oldest, medianAge, maxAge,
+                staleIds, missingIds, unavailableIds);
+    }
+
+    private enum Bucket {
+        FRESH, STALE, MISSING, UNAVAILABLE
+    }
+
+    /** One entity's bucket; {@code effectiveEvent} set when present. */
+    private record EntityFreshness(Bucket bucket, Instant effectiveEvent) {
+    }
+
+    /**
+     * Judges one entity's feature at {@code at} by the same rules
+     * serving uses, so the buckets cannot disagree with what
+     * {@link #asOf} would return: fresh exactly when a real value is
+     * served. A derived feature inherits its inputs' buckets
+     * (missing, then stale, then unavailable) and its effective
+     * event is the oldest input's — the limiting input.
+     */
+    private EntityFreshness classify(String entityId, String featureName, Instant at) {
+        DerivedFeature feature = derived.get(featureName);
+        if (feature != null) {
+            boolean anyStale = false;
+            boolean anyUnavailable = false;
+            Instant oldestInput = null;
+            for (String input : feature.inputs()) {
+                EntityFreshness judged = classify(entityId, input, at);
+                switch (judged.bucket()) {
+                    case MISSING -> {
+                        return new EntityFreshness(Bucket.MISSING, null);
+                    }
+                    case STALE -> anyStale = true;
+                    case UNAVAILABLE -> anyUnavailable = true;
+                    case FRESH -> {
+                    }
+                }
+                if (judged.effectiveEvent() != null
+                        && (oldestInput == null
+                                || judged.effectiveEvent().isBefore(oldestInput))) {
+                    oldestInput = judged.effectiveEvent();
+                }
+            }
+            if (anyStale) {
+                return new EntityFreshness(Bucket.STALE, oldestInput);
+            }
+            if (anyUnavailable || asOf(entityId, featureName, at).isEmpty()) {
+                // Inputs fresh but nothing served: the transformation
+                // threw or returned a value outside the declared type.
+                return new EntityFreshness(Bucket.UNAVAILABLE, null);
+            }
+            return new EntityFreshness(Bucket.FRESH, oldestInput);
+        }
+        NavigableMap<Instant, Object> values = valuesFor(entityId, featureName);
+        Map.Entry<Instant, Object> entry =
+                values == null ? null : values.floorEntry(at);
+        if (entry == null) {
+            return new EntityFreshness(Bucket.MISSING, null);
+        }
+        FeatureDef def = definitions.get(featureName);
+        boolean stale = def.ttl() != null
+                && Duration.between(entry.getKey(), at).compareTo(def.ttl()) > 0;
+        return new EntityFreshness(stale ? Bucket.STALE : Bucket.FRESH, entry.getKey());
+    }
+
     // --------------------------------------------------------- training set
 
     /**
