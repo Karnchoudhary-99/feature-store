@@ -16,6 +16,8 @@ cli view --store "$STORE" --name churn --version 1 \
   --features plan,txn_count_7d \
   --description "features the churn model was trained on"
 
+cli ingest --store "$STORE" --entity user-42 --feature plan --value free \
+  --at 2026-12-01T00:00:00Z
 cli ingest --store "$STORE" --entity user-42 --feature plan --value pro \
   --at 2026-12-11T00:00:00Z
 cli ingest --store "$STORE" --entity user-42 --feature txn_count_7d --value 12 \
@@ -45,5 +47,17 @@ cli ingest-batch --store "$STORE" --file "$BATCH" || echo "(exit $? — rejected
 # 90% fresh, so this exits 1 and names it in "alerts".
 cli freshness --store "$STORE" --at 2026-12-12T00:00:00Z --min-fresh-rate 0.9 \
   || echo "(exit $? — freshness alert)"
+
+# Retention compaction: drop history older than Dec 12, keeping the
+# value each feature held then (the free plan drops behind the pro
+# anchor) — serving at/after Dec 12 is unchanged.
+cli compact --store "$STORE" --before 2026-12-12T00:00:00Z
+cli serve --store "$STORE" --entity user-42 --view churn@v1 \
+  --at 2026-12-12T00:00:00Z
+
+# Right to be forgotten: erase user-7 entirely. Repeating the
+# erasure reports existed=false and still exits 0.
+cli erase --store "$STORE" --entity user-7
+cli erase --store "$STORE" --entity user-7
 
 cli stats --store "$STORE"

@@ -1381,6 +1381,166 @@ public final class FeatureStore {
         return new TrainingSet(viewId, featureNames, rows);
     }
 
+    // --------------------------------------------------------- data lifecycle
+
+    /**
+     * Erases every stored value for {@code entityId} — the
+     * right-to-be-forgotten path. The entity leaves
+     * {@link #entityIds()}, serving falls back to declared defaults
+     * (named as defaulted, exactly like an entity never seen),
+     * derived features over its inputs become unavailable, and a
+     * snapshot taken afterwards carries no trace of it. Definitions
+     * and views are untouched: they describe features, not people.
+     *
+     * <p>Idempotent: erasing an unknown or already-erased entity
+     * succeeds with {@code existed=false}, so a retried erasure
+     * request never fails. Values ingested after an erasure start a
+     * fresh history — erasure removes the past, it does not ban the
+     * entity id.
+     */
+    public ErasureResult eraseEntity(String entityId) {
+        requireEntityId(entityId);
+        Map<String, NavigableMap<Instant, Object>> byFeature = history.remove(entityId);
+        if (byFeature == null) {
+            return new ErasureResult(entityId, null, false, 0, List.of());
+        }
+        int removed = 0;
+        for (NavigableMap<Instant, Object> values : byFeature.values()) {
+            removed += values.size();
+        }
+        // Registration order, so the report reads like the registry.
+        List<String> affected = featureNames().stream()
+                .filter(byFeature::containsKey)
+                .toList();
+        return new ErasureResult(entityId, null, true, removed, affected);
+    }
+
+    /**
+     * Erases one feature's history for one entity — consent withdrawn
+     * for a single signal, or one poisoned feature scrubbed — leaving
+     * the entity's other features intact. Erasing the entity's last
+     * remaining feature removes the entity entirely, so
+     * {@link #entityIds()} and freshness denominators stay honest.
+     *
+     * <p>A derived feature stores nothing, so erasing it directly is
+     * refused with its inputs named: erase the inputs and the derived
+     * value goes with them. Idempotent like {@link #eraseEntity}:
+     * an entity (or feature history) that is not there reports
+     * {@code existed=false} instead of failing.
+     */
+    public ErasureResult eraseEntityFeature(String entityId, String featureName) {
+        requireEntityId(entityId);
+        requireDefinition(featureName);
+        DerivedFeature feature = derived.get(featureName);
+        if (feature != null) {
+            throw new IllegalArgumentException(
+                    "feature '" + featureName + "' is derived from " + feature.inputs()
+                            + " and stores no values; erase its inputs instead");
+        }
+        Map<String, NavigableMap<Instant, Object>> byFeature = history.get(entityId);
+        if (byFeature == null) {
+            return new ErasureResult(entityId, featureName, false, 0, List.of());
+        }
+        NavigableMap<Instant, Object> values = byFeature.remove(featureName);
+        if (values == null) {
+            return new ErasureResult(entityId, featureName, false, 0, List.of());
+        }
+        if (byFeature.isEmpty()) {
+            history.remove(entityId);
+        }
+        return new ErasureResult(
+                entityId, featureName, true, values.size(), List.of(featureName));
+    }
+
+    /**
+     * Retention compaction: drops history older than {@code cutoff}
+     * while keeping, per (entity, feature), the newest value before
+     * the cutoff — the value the feature held at the cutoff — at its
+     * original event time. That anchor is what makes the operation
+     * safe: every point-in-time read at or after the cutoff,
+     * including TTL staleness judged from the anchor's real event
+     * time, returns exactly what it returned before compaction, and
+     * derived features over compacted inputs agree. Values at or
+     * after the cutoff are never touched, and no history is emptied:
+     * an entity whose values all predate the cutoff keeps its newest
+     * one and stays known.
+     *
+     * <p>What compaction gives up, by design: reads before the
+     * anchor no longer reconstruct the past (they return empty, so
+     * vectors default visibly), and distribution/drift windows that
+     * reach before the cutoff see fewer events. Choose a cutoff
+     * older than any training window still being rebuilt.
+     *
+     * <p>Idempotent: compacting again at the same cutoff removes
+     * nothing; a later cutoff compacts further; an earlier one
+     * cannot resurrect what is gone.
+     */
+    public CompactionResult compact(Instant cutoff) {
+        Objects.requireNonNull(cutoff, "cutoff");
+        return compactScope(null, cutoff);
+    }
+
+    /**
+     * Retention compaction for one feature only — a short-retention
+     * signal (say, raw location pings) compacted hard while the rest
+     * of the store keeps its full history. Same anchor rule as
+     * {@link #compact(Instant)}; counts cover only the named feature.
+     *
+     * <p>A derived feature stores nothing, so compacting it directly
+     * is refused with its inputs named: compact the inputs and the
+     * derived reads at or after the cutoff still agree.
+     */
+    public CompactionResult compact(String featureName, Instant cutoff) {
+        Objects.requireNonNull(cutoff, "cutoff");
+        requireDefinition(featureName);
+        DerivedFeature feature = derived.get(featureName);
+        if (feature != null) {
+            throw new IllegalArgumentException(
+                    "feature '" + featureName + "' is derived from " + feature.inputs()
+                            + " and stores no values; compact its inputs instead");
+        }
+        return compactScope(featureName, cutoff);
+    }
+
+    private CompactionResult compactScope(String onlyFeature, Instant cutoff) {
+        int removed = 0;
+        int kept = 0;
+        int histories = 0;
+        int anchors = 0;
+        Set<String> affected = new LinkedHashSet<>();
+        for (Map.Entry<String, Map<String, NavigableMap<Instant, Object>>> entity
+                : history.entrySet()) {
+            for (Map.Entry<String, NavigableMap<Instant, Object>> feature
+                    : entity.getValue().entrySet()) {
+                if (onlyFeature != null && !onlyFeature.equals(feature.getKey())) {
+                    continue;
+                }
+                NavigableMap<Instant, Object> values = feature.getValue();
+                NavigableMap<Instant, Object> before = values.headMap(cutoff, false);
+                if (before.size() > 1) {
+                    int dropped = before.size() - 1;
+                    // Keep the newest pre-cutoff entry (the anchor);
+                    // drop everything strictly older than it.
+                    before.headMap(before.lastKey(), false).clear();
+                    removed += dropped;
+                    histories++;
+                    anchors++;
+                    affected.add(entity.getKey());
+                }
+                kept += values.size();
+            }
+        }
+        return new CompactionResult(
+                cutoff, onlyFeature, removed, kept, histories, affected.size(), anchors);
+    }
+
+    private static void requireEntityId(String entityId) {
+        Objects.requireNonNull(entityId, "entityId");
+        if (entityId.isBlank()) {
+            throw new IllegalArgumentException("entityId must not be blank");
+        }
+    }
+
     // -------------------------------------------------------------- helpers
 
     private FeatureDef requireDefinition(String featureName) {

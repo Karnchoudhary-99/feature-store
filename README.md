@@ -71,28 +71,35 @@ future one).
       point-in-time and report freshness from the shell, JSON out,
       exit 1 for batch rejects and freshness alerts, so the store is
       usable without writing Java
-- [ ] Data lifecycle: entity erasure (right to be forgotten) and
-      retention compaction — drop history older than a cutoff while
-      keeping the value each feature held at the cutoff, so
-      point-in-time reads after it stay correct
+- [x] Data lifecycle: entity erasure (right to be forgotten,
+      whole-entity or one feature, idempotent — a retried erasure
+      reports `existed=false` instead of failing) and retention
+      compaction — drop history older than a cutoff while keeping
+      the value each feature held at the cutoff at its original
+      event time, so point-in-time reads and TTL staleness at/after
+      the cutoff stay exactly correct; library + CLI, deliberately
+      no unauthenticated HTTP delete
 - [ ] Training-set export and drift report from the CLI, completing
       the shell surface the library and HTTP layers already expose
 
 ## Quick start
 
 ```bash
-gradle test   # 197 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 226 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
-              # CLI args/init/register/view/ingest/serve/batch/freshness/errors
-gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness
+              # CLI args/init/register/view/ingest/serve/batch/freshness/errors,
+              # entity/per-feature erasure, compaction anchor/TTL/idempotence,
+              # CLI erase/compact
+gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness/erase/compact
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
               # store over HTTP, snapshot capture + restore, then the
-              # freshness report with its alert list, then December's plan
-              # distribution and first-half vs second-half drift
+              # freshness report with its alert list, December's plan
+              # distribution and first-half vs second-half drift, then
+              # retention compaction and an idempotent entity erasure
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
@@ -112,7 +119,9 @@ in [examples/snapshot.jsonl](examples/snapshot.jsonl); the HTTP routes
 and serving/ingestion semantics are in [docs/http.md](docs/http.md),
 with curl examples in [examples/http.sh](examples/http.sh); the
 snapshot CLI commands and exit codes are in [docs/cli.md](docs/cli.md),
-with a runnable walkthrough in [examples/cli.sh](examples/cli.sh).
+with a runnable walkthrough in [examples/cli.sh](examples/cli.sh);
+erasure and retention-compaction semantics are in
+[docs/lifecycle.md](docs/lifecycle.md).
 
 ## Design notes
 

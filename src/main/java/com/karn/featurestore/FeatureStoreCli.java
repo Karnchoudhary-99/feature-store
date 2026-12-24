@@ -57,6 +57,8 @@ public final class FeatureStoreCli {
                 case "serve" -> serve(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
+                case "erase" -> erase(rest, out);
+                case "compact" -> compact(rest, out);
                 case "stats" -> stats(rest, out);
                 default -> throw new IllegalArgumentException(
                         "unknown command '" + command + "' (try: help)");
@@ -95,6 +97,15 @@ public final class FeatureStoreCli {
                              [--at instant] [--view churn@v1 | --features a,b]
                              [--min-fresh-rate 0.9]  exit 1 when any feature
                              is below the threshold (cron-friendly alert)
+                  erase      erase an entity's values (right to be forgotten):
+                             --entity id [--feature name]
+                             idempotent — an unknown entity reports
+                             existed=false and still exits 0
+                  compact    retention compaction: --before instant
+                             [--feature name]
+                             drops history older than the cutoff, keeping
+                             the value held at the cutoff; --before is
+                             required, never silently "now"
                   stats      snapshot counts as JSON
                   help       this text
 
@@ -424,6 +435,57 @@ public final class FeatureStoreCli {
             throw new IllegalArgumentException("--" + flag + " is too large: " + raw);
         }
         return (int) value;
+    }
+
+    private static int erase(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args, Set.of("store", "entity", "feature"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        String entity = cli.require("entity");
+        String feature = cli.get("feature");
+        FeatureStore store = load(path);
+        ErasureResult result = feature == null
+                ? store.eraseEntity(entity)
+                : store.eraseEntityFeature(entity, feature);
+        SnapshotStats stats = StoreSnapshot.save(store, path);
+        out.println(Json.object(
+                Json.field("entity_id", Json.string(result.entityId())),
+                Json.field("feature", result.featureName() == null
+                        ? "null" : Json.string(result.featureName())),
+                Json.field("existed", Boolean.toString(result.existed())),
+                Json.field("values_removed", Integer.toString(result.valuesRemoved())),
+                Json.field("features_affected", Json.array(
+                        result.featuresAffected().stream().map(Json::string).toList())),
+                Json.field("stats", statsJson(stats))));
+        // Idempotent by design: existed=false is reported, not an
+        // error, so a retried erasure request exits 0.
+        return 0;
+    }
+
+    private static int compact(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args, Set.of("store", "before", "feature"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        // Required, never silently "now": compacting to the wrong
+        // cutoff destroys history a training window may still need.
+        Instant cutoff = parseInstant(cli.require("before"), "before");
+        String feature = cli.get("feature");
+        FeatureStore store = load(path);
+        CompactionResult result = feature == null
+                ? store.compact(cutoff)
+                : store.compact(feature, cutoff);
+        SnapshotStats stats = StoreSnapshot.save(store, path);
+        out.println(Json.object(
+                Json.field("cutoff", Json.string(result.cutoff().toString())),
+                Json.field("feature", result.featureName() == null
+                        ? "null" : Json.string(result.featureName())),
+                Json.field("values_removed", Integer.toString(result.valuesRemoved())),
+                Json.field("values_kept", Integer.toString(result.valuesKept())),
+                Json.field("histories_compacted",
+                        Integer.toString(result.historiesCompacted())),
+                Json.field("entities_affected",
+                        Integer.toString(result.entitiesAffected())),
+                Json.field("anchors_kept", Integer.toString(result.anchorsKept())),
+                Json.field("stats", statsJson(stats))));
+        return 0;
     }
 
     private static int stats(String[] args, PrintStream out) throws IOException {
