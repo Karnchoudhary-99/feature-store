@@ -1,5 +1,11 @@
 package com.karn.featurestore;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -295,6 +301,46 @@ public final class StoreSnapshot {
     /** Restores a snapshot that declares no derived features. */
     public static FeatureStore restore(String snapshot) {
         return restore(snapshot, Map.of());
+    }
+
+    /**
+     * Saves a snapshot to {@code path}, creating parent directories.
+     * The write is atomic where the filesystem allows it: the snapshot
+     * lands in a sibling temp file first and is moved over the target,
+     * so a crash mid-save leaves the previous snapshot intact instead
+     * of a truncated one. Returns what was written.
+     */
+    public static SnapshotStats save(FeatureStore store, Path path) throws IOException {
+        Objects.requireNonNull(path, "path");
+        String text = capture(store);
+        Path absolute = path.toAbsolutePath();
+        Path parent = absolute.getParent();
+        Files.createDirectories(parent);
+        Path temp = Files.createTempFile(parent, absolute.getFileName().toString(), ".tmp");
+        try {
+            Files.writeString(temp, text, StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, absolute,
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp, absolute, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+        return stats(store);
+    }
+
+    /** Loads a snapshot file; see {@link #restore(String, Map)}. */
+    public static FeatureStore load(Path path, Map<String, Transformation> transformations)
+            throws IOException {
+        Objects.requireNonNull(path, "path");
+        return restore(Files.readString(path, StandardCharsets.UTF_8), transformations);
+    }
+
+    /** Loads a snapshot file that declares no derived features. */
+    public static FeatureStore load(Path path) throws IOException {
+        return load(path, Map.of());
     }
 
     private static FeatureDef definition(Map<String, Object> row, boolean derived, int lineNo) {
