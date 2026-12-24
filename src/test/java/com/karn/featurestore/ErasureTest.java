@@ -114,6 +114,46 @@ class ErasureTest {
     }
 
     @Test
+    void erasingOneFeatureLeavesTheOthersIntact() {
+        ErasureResult result = store.eraseEntityFeature("user-42", "plan");
+        assertTrue(result.existed());
+        assertEquals("plan", result.featureName());
+        assertEquals(2, result.valuesRemoved());
+        assertEquals(List.of("plan"), result.featuresAffected());
+        assertTrue(store.latest("user-42", "plan").isEmpty());
+        assertEquals(12.0,
+                store.latest("user-42", "txn_count_7d").orElseThrow().value());
+        assertTrue(store.entityIds().contains("user-42"));
+    }
+
+    @Test
+    void erasingTheLastFeatureRemovesTheEntity() {
+        store.eraseEntityFeature("user-7", "plan");
+        assertFalse(store.entityIds().contains("user-7"));
+        assertEquals(1, store.freshness("plan", T0.plus(Duration.ofDays(20))).entities());
+    }
+
+    @Test
+    void perFeatureErasureIsIdempotentAndValidatesNames() {
+        assertFalse(store.eraseEntityFeature("user-99", "plan").existed());
+        assertFalse(store.eraseEntityFeature("user-7", "txn_count_7d").existed());
+        store.eraseEntityFeature("user-42", "plan");
+        assertFalse(store.eraseEntityFeature("user-42", "plan").existed());
+        assertThrows(IllegalArgumentException.class,
+                () -> store.eraseEntityFeature("user-42", "nope"));
+    }
+
+    @Test
+    void erasingADerivedFeatureNamesItsInputsInstead() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> store.eraseEntityFeature("user-42", "avg_txn_value"));
+        assertTrue(e.getMessage().contains("spend_7d"));
+        // Erasing an input is the way: the derived value follows.
+        store.eraseEntityFeature("user-42", "spend_7d");
+        assertTrue(store.latest("user-42", "avg_txn_value").isEmpty());
+    }
+
+    @Test
     void blankOrNullEntityIdsAreRejected() {
         assertThrows(IllegalArgumentException.class, () -> store.eraseEntity("  "));
         assertThrows(NullPointerException.class, () -> store.eraseEntity(null));
