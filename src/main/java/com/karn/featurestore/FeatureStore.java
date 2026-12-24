@@ -829,6 +829,257 @@ public final class FeatureStore {
         return new EntityFreshness(stale ? Bucket.STALE : Bucket.FRESH, entry.getKey());
     }
 
+    // ------------------------------------------- distribution and drift
+
+    /**
+     * Distribution of one feature's observed values over the window
+     * {@code [from, to)} — {@code from} inclusive, {@code to}
+     * exclusive, so adjacent windows tile without double-counting.
+     * A raw observation is an ingested value whose event time falls
+     * in the window; a derived feature is sampled at each distinct
+     * instant in the window when a transitive raw input was updated,
+     * resolved point-in-time at that instant. Defaults are never
+     * observations. See {@link FeatureDistribution} for the full
+     * semantics.
+     */
+    public FeatureDistribution distribution(String featureName, Instant from, Instant to) {
+        requireWindow(from, to);
+        return distributionRow(featureName, from, to);
+    }
+
+    /** Distributions of every registered feature, in registration order. */
+    public DistributionReport distribution(Instant from, Instant to) {
+        requireWindow(from, to);
+        return buildDistributionReport("", featureNames(), from, to);
+    }
+
+    /** Distributions of the named features, in the order given. */
+    public DistributionReport distribution(
+            List<String> featureNames, Instant from, Instant to) {
+        requireWindow(from, to);
+        return buildDistributionReport(
+                "", checkedFeatureNames(featureNames, "distribution report"), from, to);
+    }
+
+    /** Distributions of exactly {@code view}'s features, in view order. */
+    public DistributionReport distribution(FeatureView view, Instant from, Instant to) {
+        Objects.requireNonNull(view, "view");
+        requireWindow(from, to);
+        return buildDistributionReport(view.id(), view.features(), from, to);
+    }
+
+    /**
+     * Distributions of a pinned view version by name — what a
+     * deployed model is actually being fed. An unpublished name or
+     * version throws rather than silently reporting some other
+     * feature set.
+     */
+    public DistributionReport distribution(
+            String viewName, int version, Instant from, Instant to) {
+        FeatureView view = requireView(viewName, version);
+        requireWindow(from, to);
+        return buildDistributionReport(view.id(), view.features(), from, to);
+    }
+
+    private DistributionReport buildDistributionReport(
+            String viewId, List<String> featureNames, Instant from, Instant to) {
+        List<FeatureDistribution> rows = new ArrayList<>(featureNames.size());
+        for (String featureName : featureNames) {
+            rows.add(distributionRow(featureName, from, to));
+        }
+        return new DistributionReport(from, to, viewId, rows);
+    }
+
+    private FeatureDistribution distributionRow(String featureName, Instant from, Instant to) {
+        FeatureDef def = requireDefinition(featureName);
+        Samples samples = collectSamples(featureName, from, to);
+        FeatureDistribution.NumericStats numeric = null;
+        Map<String, Integer> categoryCounts = Map.of();
+        if (def.type() == FeatureType.NUMERIC) {
+            if (!samples.values().isEmpty()) {
+                numeric = numericStats(samples.values());
+            }
+        } else {
+            categoryCounts = categoryCounts(samples.values());
+        }
+        return new FeatureDistribution(
+                featureName, def.type(), derived.containsKey(featureName), from, to,
+                samples.values().size(), samples.entities().size(),
+                knownEntitiesBefore(to), samples.unavailable(), numeric, categoryCounts);
+    }
+
+    /** Observed values, their entities, and failed derived samples. */
+    private record Samples(List<Object> values, Set<String> entities, int unavailable) {
+    }
+
+    /**
+     * The observations behind a distribution — and, reused by drift,
+     * behind a comparison, so the two can never disagree about what
+     * was observed in a window.
+     */
+    private Samples collectSamples(String featureName, Instant from, Instant to) {
+        List<Object> values = new ArrayList<>();
+        Set<String> entities = new LinkedHashSet<>();
+        int unavailable = 0;
+        if (!derived.containsKey(featureName)) {
+            for (Map.Entry<String, Map<String, NavigableMap<Instant, Object>>> entity
+                    : history.entrySet()) {
+                NavigableMap<Instant, Object> stored =
+                        entity.getValue().get(featureName);
+                if (stored == null) {
+                    continue;
+                }
+                for (Object value : stored.subMap(from, true, to, false).values()) {
+                    values.add(value);
+                    entities.add(entity.getKey());
+                }
+            }
+            return new Samples(values, entities, 0);
+        }
+        // Derived: sample at each distinct instant in the window
+        // when a transitive raw input was updated for the entity,
+        // resolved point-in-time at that instant — the value serving
+        // would have computed just after that update. Instants where
+        // it cannot be computed count as unavailable, not silence.
+        List<String> leaves = new ArrayList<>();
+        collectLeafInputs(featureName, leaves);
+        for (String entityId : history.keySet()) {
+            Set<Instant> instants = new LinkedHashSet<>();
+            for (String leaf : leaves) {
+                NavigableMap<Instant, Object> stored = valuesFor(entityId, leaf);
+                if (stored != null) {
+                    instants.addAll(stored.subMap(from, true, to, false).keySet());
+                }
+            }
+            List<Instant> ordered = new ArrayList<>(instants);
+            Collections.sort(ordered);
+            for (Instant instant : ordered) {
+                Optional<FeatureValue> computed = asOf(entityId, featureName, instant);
+                if (computed.isPresent()) {
+                    values.add(computed.get().value());
+                    entities.add(entityId);
+                } else {
+                    unavailable++;
+                }
+            }
+        }
+        return new Samples(values, entities, unavailable);
+    }
+
+    /** Transitive raw inputs of a derived feature, each named once. */
+    private void collectLeafInputs(String featureName, List<String> leaves) {
+        DerivedFeature feature = derived.get(featureName);
+        if (feature == null) {
+            if (!leaves.contains(featureName)) {
+                leaves.add(featureName);
+            }
+            return;
+        }
+        for (String input : feature.inputs()) {
+            collectLeafInputs(input, leaves);
+        }
+    }
+
+    /** Entities with at least one ingested value before {@code to}. */
+    private int knownEntitiesBefore(Instant to) {
+        int known = 0;
+        for (Map<String, NavigableMap<Instant, Object>> byFeature : history.values()) {
+            boolean seen = false;
+            for (NavigableMap<Instant, Object> stored : byFeature.values()) {
+                if (!stored.isEmpty() && stored.firstKey().isBefore(to)) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (seen) {
+                known++;
+            }
+        }
+        return known;
+    }
+
+    /**
+     * Numeric summary of observed values: population standard
+     * deviation (the window is the population being described, not
+     * a sample of it) and quantiles by linear interpolation between
+     * closest ranks (the common "type 7" definition).
+     */
+    private static FeatureDistribution.NumericStats numericStats(List<Object> values) {
+        List<Double> sorted = sortedDoubles(values);
+        double mean = sorted.stream().mapToDouble(Double::doubleValue).average()
+                .orElseThrow();
+        double variance = sorted.stream()
+                .mapToDouble(value -> (value - mean) * (value - mean))
+                .average().orElseThrow();
+        return new FeatureDistribution.NumericStats(
+                sorted.get(0), sorted.get(sorted.size() - 1), mean,
+                Math.sqrt(variance), quantile(sorted, 0.5), quantile(sorted, 0.25),
+                quantile(sorted, 0.75), quantile(sorted, 0.9));
+    }
+
+    private static List<Double> sortedDoubles(List<Object> values) {
+        List<Double> sorted = new ArrayList<>(values.size());
+        for (Object value : values) {
+            sorted.add(((Number) value).doubleValue());
+        }
+        Collections.sort(sorted);
+        return sorted;
+    }
+
+    /** Linear-interpolation quantile of an ascending list. */
+    private static double quantile(List<Double> sorted, double q) {
+        if (sorted.size() == 1) {
+            return sorted.get(0);
+        }
+        double position = q * (sorted.size() - 1);
+        int lower = (int) Math.floor(position);
+        int upper = Math.min(lower + 1, sorted.size() - 1);
+        double fraction = position - lower;
+        return sorted.get(lower) + fraction * (sorted.get(upper) - sorted.get(lower));
+    }
+
+    /** Category counts, most frequent first, ties by category name. */
+    private static Map<String, Integer> categoryCounts(List<Object> values) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (Object value : values) {
+            counts.merge(String.valueOf(value), 1, Integer::sum);
+        }
+        List<Map.Entry<String, Integer>> ordered = new ArrayList<>(counts.entrySet());
+        ordered.sort((a, b) -> {
+            int byCount = Integer.compare(b.getValue(), a.getValue());
+            return byCount != 0 ? byCount : a.getKey().compareTo(b.getKey());
+        });
+        Map<String, Integer> sorted = new LinkedHashMap<>();
+        ordered.forEach(entry -> sorted.put(entry.getKey(), entry.getValue()));
+        return sorted;
+    }
+
+    private static void requireWindow(Instant from, Instant to) {
+        Objects.requireNonNull(from, "from");
+        Objects.requireNonNull(to, "to");
+        if (!from.isBefore(to)) {
+            throw new IllegalArgumentException(
+                    "window must satisfy from < to, got [" + from + ", " + to + ")");
+        }
+    }
+
+    /** Named features for a report: non-empty, known, no duplicates. */
+    private List<String> checkedFeatureNames(List<String> featureNames, String report) {
+        Objects.requireNonNull(featureNames, "featureNames");
+        if (featureNames.isEmpty()) {
+            throw new IllegalArgumentException("a " + report + " needs at least one feature");
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (String featureName : featureNames) {
+            requireDefinition(featureName);
+            if (!seen.add(featureName)) {
+                throw new IllegalArgumentException(
+                        "duplicate feature '" + featureName + "' in " + report);
+            }
+        }
+        return featureNames;
+    }
+
     // --------------------------------------------------------- training set
 
     /**
