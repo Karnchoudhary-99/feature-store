@@ -173,6 +173,21 @@ public final class Demo {
         System.out.println("Alerts below 90% fresh: "
                 + freshness.alerts(0.9).stream()
                         .map(FeatureFreshness::featureName).toList());
+
+        // Distribution and drift: what plan actually looked like in
+        // December, and how the second half of the month compares
+        // with the first — free plans gave way to pro/team, while
+        // txn_count_7d simply stopped arriving, which reads as
+        // insufficient data rather than a reassuring "stable".
+        Instant dec10 = dec1.plus(Duration.ofDays(9));
+        System.out.println("Distribution of plan over December: "
+                + store.distribution("plan", dec1, dec20).summary());
+        DriftReport drift = store.drift(dec1, dec10, dec10, dec20);
+        System.out.println("Drift, Dec 1-10 -> Dec 10-20:");
+        System.out.println(drift.summary());
+        System.out.println("Drift alerts at PSI >= " + FeatureDrift.MODERATE_PSI + ": "
+                + drift.alerts(FeatureDrift.MODERATE_PSI).stream()
+                        .map(FeatureDrift::featureName).toList());
     }
 
     private static String get(HttpClient client, String url) throws Exception {
