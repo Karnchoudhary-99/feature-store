@@ -58,10 +58,14 @@ future one).
       construction, derived features inheriting their inputs'),
       scoped to a pinned view or the whole store, with alert
       thresholds, over the library and HTTP
-- [ ] Distribution statistics and drift: per-feature numeric
-      summaries and categorical shares over a window, compared
-      between two windows so a shifting feature is visible before
-      the model degrades
+- [x] Distribution statistics and drift: per-feature numeric
+      summaries (mean/stdDev/quantiles) and categorical shares over
+      an event window `[from, to)` — derived features sampled at
+      input-update instants, unavailable instants counted — compared
+      between two windows with PSI for every type, KS and mean/median
+      shift for numeric, total variation and category movement for
+      categorical/boolean; an empty window is insufficient data,
+      never "stable", over the library and HTTP
 - [ ] CLI over a snapshot file: register, ingest, serve and report
       freshness from the shell, so the store is usable without
       writing Java
@@ -69,14 +73,16 @@ future one).
 ## Quick start
 
 ```bash
-gradle test   # 126 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 152 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
-              # freshness buckets/derived/view/alerts and HTTP freshness
+              # freshness buckets/derived/view/alerts, distribution windows/
+              # derived sampling, drift PSI/KS/TVD and HTTP distribution/drift
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
               # store over HTTP, snapshot capture + restore, then the
-              # freshness report with its alert list
+              # freshness report with its alert list, then December's plan
+              # distribution and first-half vs second-half drift
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
@@ -87,7 +93,9 @@ sample files in [examples/](examples/); the training-set leakage rule
 and export formats are in [docs/training-set.md](docs/training-set.md);
 derived-feature rules are in
 [docs/transformations.md](docs/transformations.md); freshness
-buckets and alerts are in [docs/freshness.md](docs/freshness.md); the snapshot
+buckets and alerts are in [docs/freshness.md](docs/freshness.md); distribution
+windows, derived sampling and PSI drift are in
+[docs/drift.md](docs/drift.md); the snapshot
 format and restore rules are in
 [docs/persistence.md](docs/persistence.md), with a checked-in example
 in [examples/snapshot.jsonl](examples/snapshot.jsonl); the HTTP routes
@@ -125,6 +133,10 @@ with curl examples in [examples/http.sh](examples/http.sh).
   so a stopped pipeline shows up as a coverage number instead of
   silently defaulting every model call — and an empty store reads
   0% fresh, never 100%.
+- Drift never reads an empty window as stable: no observations on
+  either side is insufficient data and alerts, because a dead
+  pipeline hiding behind a green dashboard is exactly the failure
+  monitoring exists to catch.
 - The HTTP layer adds no second semantics: a served vector is the
   library vector with its defaulted names attached, batch ingestion
   keeps its per-row errors, and an unpublished view version is a

@@ -34,6 +34,15 @@ curl -s "$BASE/freshness?at=2026-12-20T00:00:00Z"; echo
 curl -s "$BASE/freshness/txn_count_7d?at=2026-12-20T00:00:00Z"; echo
 curl -s "$BASE/freshness?view=churn&version=1&at=2026-12-20T00:00:00Z"; echo
 
+# Distribution over a window, and drift between two windows:
+# whole store, one feature, and scoped to a pinned view. Window
+# bounds are required; an empty window reads INSUFFICIENT_DATA.
+curl -s "$BASE/distribution?from=2026-12-01T00:00:00Z&to=2026-12-20T00:00:00Z"; echo
+curl -s "$BASE/distribution/plan?from=2026-12-01T00:00:00Z&to=2026-12-20T00:00:00Z"; echo
+curl -s "$BASE/drift?baseline_from=2026-12-01T00:00:00Z&baseline_to=2026-12-10T00:00:00Z&current_from=2026-12-10T00:00:00Z&current_to=2026-12-20T00:00:00Z"; echo
+curl -s "$BASE/drift/txn_count_7d?baseline_from=2026-12-01T00:00:00Z&baseline_to=2026-12-10T00:00:00Z&current_from=2026-12-10T00:00:00Z&current_to=2026-12-20T00:00:00Z"; echo
+curl -s "$BASE/drift?view=churn&version=1&baseline_from=2026-12-01T00:00:00Z&baseline_to=2026-12-10T00:00:00Z&current_from=2026-12-10T00:00:00Z&current_to=2026-12-20T00:00:00Z"; echo
+
 # Batch ingest: good rows land, bad rows are reported by line.
 curl -s -X POST "$BASE/ingest/batch?format=jsonl" -H 'Content-Type: application/x-ndjson' \
   --data-binary @examples/batch.jsonl; echo

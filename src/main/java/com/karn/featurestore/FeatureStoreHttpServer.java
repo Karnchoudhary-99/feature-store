@@ -46,6 +46,14 @@ import java.util.concurrent.Executors;
  *       staleness/coverage across every known entity at that instant
  *       (default now); {@code view} + {@code version} scope it to a
  *       pinned view, {@code GET /freshness/{name}} is one feature</li>
+ *   <li>{@code GET /distribution?from=<instant>&to=<instant>} —
+ *       per-feature distribution of observed values over the window
+ *       {@code [from, to)}; {@code view} + {@code version} scope it,
+ *       {@code GET /distribution/{name}} is one feature</li>
+ *   <li>{@code GET /drift?baseline_from=…&baseline_to=…&current_from=…
+ *       &current_to=…} — per-feature drift (PSI and friends) between
+ *       the two windows; scoping as above,
+ *       {@code GET /drift/{name}} is one feature</li>
  * </ul>
  *
  * <p>The store is not thread-safe, so every request runs under the
@@ -162,6 +170,12 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         } else if (!path.isEmpty() && path.get(0).equals("freshness")) {
             requireMethod(method, "GET", "/freshness");
             return freshness(path, query);
+        } else if (!path.isEmpty() && path.get(0).equals("distribution")) {
+            requireMethod(method, "GET", "/distribution");
+            return distribution(path, query);
+        } else if (!path.isEmpty() && path.get(0).equals("drift")) {
+            requireMethod(method, "GET", "/drift");
+            return drift(path, query);
         } else if (!path.isEmpty() && path.get(0).equals("ingest")) {
             requireMethod(method, "POST", "/ingest");
             return ingest(path, query, body);
@@ -432,6 +446,187 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                 Json.field("missing_entities", Json.stringArray(row.missingEntityIds())),
                 Json.field("unavailable_entities",
                         Json.stringArray(row.unavailableEntityIds())));
+    }
+
+    // ---------------------------------------------- distribution and drift
+
+    private Response distribution(List<String> path, Map<String, String> query) {
+        Instant from = requiredInstant(query, "from");
+        Instant to = requiredInstant(query, "to");
+        if (path.size() == 2) {
+            String name = path.get(1);
+            requireKnownFeature(name);
+            return new Response(200, Json.object(
+                    distributionFields(store.distribution(name, from, to))
+                            .toArray(new String[0])));
+        }
+        if (path.size() != 1) {
+            throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+        }
+        FeatureView view = resolveView(query);
+        DistributionReport report = view == null
+                ? store.distribution(from, to)
+                : store.distribution(view, from, to);
+        List<String> rows = new ArrayList<>();
+        for (FeatureDistribution row : report.features()) {
+            rows.add(Json.object(distributionFields(row).toArray(new String[0])));
+        }
+        List<String> fields = new ArrayList<>(List.of(
+                Json.field("from", Json.string(report.from().toString())),
+                Json.field("to", Json.string(report.to().toString()))));
+        if (!report.viewId().isEmpty()) {
+            fields.add(Json.field("view", Json.string(report.viewId())));
+        }
+        fields.add(Json.field("features", Json.array(rows)));
+        return new Response(200, Json.object(fields.toArray(new String[0])));
+    }
+
+    private Response drift(List<String> path, Map<String, String> query) {
+        Instant baselineFrom = requiredInstant(query, "baseline_from");
+        Instant baselineTo = requiredInstant(query, "baseline_to");
+        Instant currentFrom = requiredInstant(query, "current_from");
+        Instant currentTo = requiredInstant(query, "current_to");
+        if (path.size() == 2) {
+            String name = path.get(1);
+            requireKnownFeature(name);
+            return new Response(200, Json.object(
+                    driftFields(store.drift(name,
+                            baselineFrom, baselineTo, currentFrom, currentTo))
+                            .toArray(new String[0])));
+        }
+        if (path.size() != 1) {
+            throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+        }
+        FeatureView view = resolveView(query);
+        DriftReport report = view == null
+                ? store.drift(baselineFrom, baselineTo, currentFrom, currentTo)
+                : store.drift(view, baselineFrom, baselineTo, currentFrom, currentTo);
+        List<String> rows = new ArrayList<>();
+        for (FeatureDrift row : report.features()) {
+            rows.add(Json.object(driftFields(row).toArray(new String[0])));
+        }
+        List<String> fields = new ArrayList<>(List.of(
+                Json.field("baseline_from", Json.string(report.baselineFrom().toString())),
+                Json.field("baseline_to", Json.string(report.baselineTo().toString())),
+                Json.field("current_from", Json.string(report.currentFrom().toString())),
+                Json.field("current_to", Json.string(report.currentTo().toString()))));
+        if (!report.viewId().isEmpty()) {
+            fields.add(Json.field("view", Json.string(report.viewId())));
+        }
+        fields.add(Json.field("drifted", Json.stringArray(
+                report.drifted().stream().map(FeatureDrift::featureName).toList())));
+        fields.add(Json.field("insufficient_data", Json.stringArray(
+                report.insufficientData().stream()
+                        .map(FeatureDrift::featureName).toList())));
+        fields.add(Json.field("features", Json.array(rows)));
+        return new Response(200, Json.object(fields.toArray(new String[0])));
+    }
+
+    private void requireKnownFeature(String name) {
+        if (store.definition(name).isEmpty()) {
+            throw new HttpError(404, "unknown feature '" + name + "'");
+        }
+    }
+
+    /**
+     * The {@code view}/{@code version} scope of a report route:
+     * {@code null} for the whole store, the pinned version when
+     * {@code version} is given, else the latest — which the
+     * response names, so an unpinned consumer can see what it got.
+     */
+    private FeatureView resolveView(Map<String, String> query) {
+        String viewName = query.get("view");
+        if (viewName == null || viewName.isBlank()) {
+            if (query.containsKey("version")) {
+                throw new HttpError(400, "'version' needs a 'view' to pin");
+            }
+            return null;
+        }
+        if (query.containsKey("version")) {
+            int version = parseVersion(query.get("version"));
+            return store.view(viewName, version).orElseThrow(() -> new HttpError(404,
+                    "unknown view '" + viewName + "@v" + version
+                            + "'; published versions are " + store.viewVersions(viewName)));
+        }
+        return store.view(viewName).orElseThrow(
+                () -> new HttpError(404, "unknown view '" + viewName + "'"));
+    }
+
+    /** A required window bound: ISO-8601 instant or epoch seconds. */
+    private Instant requiredInstant(Map<String, String> query, String param) {
+        String raw = query.get(param);
+        if (raw == null || raw.isBlank()) {
+            throw new HttpError(400, "query parameter '" + param + "' is required"
+                    + " (ISO-8601 instant or epoch seconds)");
+        }
+        try {
+            return Instant.parse(raw.strip());
+        } catch (DateTimeParseException notIso) {
+            try {
+                return Instant.ofEpochSecond(Long.parseLong(raw.strip()));
+            } catch (NumberFormatException | java.time.DateTimeException e) {
+                throw new HttpError(400, "'" + param
+                        + "' must be an ISO-8601 instant or epoch seconds, got '"
+                        + raw + "'");
+            }
+        }
+    }
+
+    private List<String> distributionFields(FeatureDistribution row) {
+        List<String> fields = new ArrayList<>(List.of(
+                Json.field("feature", Json.string(row.featureName())),
+                Json.field("type", Json.string(row.type().name())),
+                Json.field("derived", Json.value(row.derived())),
+                Json.field("from", Json.string(row.from().toString())),
+                Json.field("to", Json.string(row.to().toString())),
+                Json.field("observations", Json.value(row.observations())),
+                Json.field("entities", Json.value(row.entities())),
+                Json.field("known_entities", Json.value(row.knownEntities())),
+                Json.field("coverage", Json.value(row.coverage())),
+                Json.field("unavailable", Json.value(row.unavailable()))));
+        FeatureDistribution.NumericStats stats = row.numeric();
+        fields.add(Json.field("numeric", stats == null ? "null" : Json.object(
+                Json.field("min", Json.value(stats.min())),
+                Json.field("max", Json.value(stats.max())),
+                Json.field("mean", Json.value(stats.mean())),
+                Json.field("std_dev", Json.value(stats.stdDev())),
+                Json.field("median", Json.value(stats.median())),
+                Json.field("p25", Json.value(stats.p25())),
+                Json.field("p75", Json.value(stats.p75())),
+                Json.field("p90", Json.value(stats.p90())))));
+        List<String> categories = new ArrayList<>();
+        row.categoryCounts().forEach((category, count) -> categories.add(Json.field(
+                category, Json.object(
+                        Json.field("count", Json.value(count)),
+                        Json.field("share",
+                                Json.value(row.categoryShares().get(category)))))));
+        fields.add(Json.field("categories", Json.object(categories.toArray(new String[0]))));
+        return fields;
+    }
+
+    private List<String> driftFields(FeatureDrift row) {
+        return List.of(
+                Json.field("feature", Json.string(row.featureName())),
+                Json.field("type", Json.string(row.type().name())),
+                Json.field("derived", Json.value(row.derived())),
+                Json.field("status", Json.string(row.status().name())),
+                Json.field("psi", Json.value(row.psi())),
+                Json.field("ks_statistic", Json.value(row.ksStatistic())),
+                Json.field("total_variation", Json.value(row.totalVariation())),
+                Json.field("mean_shift", Json.value(row.meanShift())),
+                Json.field("standardized_mean_shift",
+                        Json.value(row.standardizedMeanShift())),
+                Json.field("median_shift", Json.value(row.medianShift())),
+                Json.field("new_categories", Json.stringArray(row.newCategories())),
+                Json.field("disappeared_categories",
+                        Json.stringArray(row.disappearedCategories())),
+                Json.field("largest_share_shift_category",
+                        Json.value(row.largestShareShiftCategory())),
+                Json.field("largest_share_shift", Json.value(row.largestShareShift())),
+                Json.field("baseline", Json.object(
+                        distributionFields(row.baseline()).toArray(new String[0]))),
+                Json.field("current", Json.object(
+                        distributionFields(row.current()).toArray(new String[0]))));
     }
 
     // ------------------------------------------------------------ ingestion

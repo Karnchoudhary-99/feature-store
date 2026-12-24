@@ -660,20 +660,8 @@ public final class FeatureStore {
 
     /** Freshness of the named features, in the order given. */
     public FreshnessReport freshness(List<String> featureNames, Instant at) {
-        Objects.requireNonNull(featureNames, "featureNames");
-        if (featureNames.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "a freshness report needs at least one feature");
-        }
-        Set<String> seen = new LinkedHashSet<>();
-        for (String featureName : featureNames) {
-            requireDefinition(featureName);
-            if (!seen.add(featureName)) {
-                throw new IllegalArgumentException(
-                        "duplicate feature '" + featureName + "' in freshness report");
-            }
-        }
-        return buildFreshnessReport("", featureNames, at);
+        return buildFreshnessReport(
+                "", checkedFeatureNames(featureNames, "freshness report"), at);
     }
 
     /** Freshness of one feature across every known entity at {@code at}. */
@@ -827,6 +815,512 @@ public final class FeatureStore {
         boolean stale = def.ttl() != null
                 && Duration.between(entry.getKey(), at).compareTo(def.ttl()) > 0;
         return new EntityFreshness(stale ? Bucket.STALE : Bucket.FRESH, entry.getKey());
+    }
+
+    // ------------------------------------------- distribution and drift
+
+    /**
+     * Distribution of one feature's observed values over the window
+     * {@code [from, to)} — {@code from} inclusive, {@code to}
+     * exclusive, so adjacent windows tile without double-counting.
+     * A raw observation is an ingested value whose event time falls
+     * in the window; a derived feature is sampled at each distinct
+     * instant in the window when a transitive raw input was updated,
+     * resolved point-in-time at that instant. Defaults are never
+     * observations. See {@link FeatureDistribution} for the full
+     * semantics.
+     */
+    public FeatureDistribution distribution(String featureName, Instant from, Instant to) {
+        requireWindow(from, to);
+        return distributionRow(featureName, from, to);
+    }
+
+    /** Distributions of every registered feature, in registration order. */
+    public DistributionReport distribution(Instant from, Instant to) {
+        requireWindow(from, to);
+        return buildDistributionReport("", featureNames(), from, to);
+    }
+
+    /** Distributions of the named features, in the order given. */
+    public DistributionReport distribution(
+            List<String> featureNames, Instant from, Instant to) {
+        requireWindow(from, to);
+        return buildDistributionReport(
+                "", checkedFeatureNames(featureNames, "distribution report"), from, to);
+    }
+
+    /** Distributions of exactly {@code view}'s features, in view order. */
+    public DistributionReport distribution(FeatureView view, Instant from, Instant to) {
+        Objects.requireNonNull(view, "view");
+        requireWindow(from, to);
+        return buildDistributionReport(view.id(), view.features(), from, to);
+    }
+
+    /**
+     * Distributions of a pinned view version by name — what a
+     * deployed model is actually being fed. An unpublished name or
+     * version throws rather than silently reporting some other
+     * feature set.
+     */
+    public DistributionReport distribution(
+            String viewName, int version, Instant from, Instant to) {
+        FeatureView view = requireView(viewName, version);
+        requireWindow(from, to);
+        return buildDistributionReport(view.id(), view.features(), from, to);
+    }
+
+    private DistributionReport buildDistributionReport(
+            String viewId, List<String> featureNames, Instant from, Instant to) {
+        List<FeatureDistribution> rows = new ArrayList<>(featureNames.size());
+        for (String featureName : featureNames) {
+            rows.add(distributionRow(featureName, from, to));
+        }
+        return new DistributionReport(from, to, viewId, rows);
+    }
+
+    private FeatureDistribution distributionRow(String featureName, Instant from, Instant to) {
+        return distributionRow(featureName, from, to, collectSamples(featureName, from, to));
+    }
+
+    private FeatureDistribution distributionRow(
+            String featureName, Instant from, Instant to, Samples samples) {
+        FeatureDef def = requireDefinition(featureName);
+        FeatureDistribution.NumericStats numeric = null;
+        Map<String, Integer> categoryCounts = Map.of();
+        if (def.type() == FeatureType.NUMERIC) {
+            if (!samples.values().isEmpty()) {
+                numeric = numericStats(samples.values());
+            }
+        } else {
+            categoryCounts = categoryCounts(samples.values());
+        }
+        return new FeatureDistribution(
+                featureName, def.type(), derived.containsKey(featureName), from, to,
+                samples.values().size(), samples.entities().size(),
+                knownEntitiesBefore(to), samples.unavailable(), numeric, categoryCounts);
+    }
+
+    /** Observed values, their entities, and failed derived samples. */
+    private record Samples(List<Object> values, Set<String> entities, int unavailable) {
+    }
+
+    /**
+     * The observations behind a distribution — and, reused by drift,
+     * behind a comparison, so the two can never disagree about what
+     * was observed in a window.
+     */
+    private Samples collectSamples(String featureName, Instant from, Instant to) {
+        List<Object> values = new ArrayList<>();
+        Set<String> entities = new LinkedHashSet<>();
+        int unavailable = 0;
+        if (!derived.containsKey(featureName)) {
+            for (Map.Entry<String, Map<String, NavigableMap<Instant, Object>>> entity
+                    : history.entrySet()) {
+                NavigableMap<Instant, Object> stored =
+                        entity.getValue().get(featureName);
+                if (stored == null) {
+                    continue;
+                }
+                for (Object value : stored.subMap(from, true, to, false).values()) {
+                    values.add(value);
+                    entities.add(entity.getKey());
+                }
+            }
+            return new Samples(values, entities, 0);
+        }
+        // Derived: sample at each distinct instant in the window
+        // when a transitive raw input was updated for the entity,
+        // resolved point-in-time at that instant — the value serving
+        // would have computed just after that update. Instants where
+        // it cannot be computed count as unavailable, not silence.
+        List<String> leaves = new ArrayList<>();
+        collectLeafInputs(featureName, leaves);
+        for (String entityId : history.keySet()) {
+            Set<Instant> instants = new LinkedHashSet<>();
+            for (String leaf : leaves) {
+                NavigableMap<Instant, Object> stored = valuesFor(entityId, leaf);
+                if (stored != null) {
+                    instants.addAll(stored.subMap(from, true, to, false).keySet());
+                }
+            }
+            List<Instant> ordered = new ArrayList<>(instants);
+            Collections.sort(ordered);
+            for (Instant instant : ordered) {
+                Optional<FeatureValue> computed = asOf(entityId, featureName, instant);
+                if (computed.isPresent()) {
+                    values.add(computed.get().value());
+                    entities.add(entityId);
+                } else {
+                    unavailable++;
+                }
+            }
+        }
+        return new Samples(values, entities, unavailable);
+    }
+
+    /** Transitive raw inputs of a derived feature, each named once. */
+    private void collectLeafInputs(String featureName, List<String> leaves) {
+        DerivedFeature feature = derived.get(featureName);
+        if (feature == null) {
+            if (!leaves.contains(featureName)) {
+                leaves.add(featureName);
+            }
+            return;
+        }
+        for (String input : feature.inputs()) {
+            collectLeafInputs(input, leaves);
+        }
+    }
+
+    /** Entities with at least one ingested value before {@code to}. */
+    private int knownEntitiesBefore(Instant to) {
+        int known = 0;
+        for (Map<String, NavigableMap<Instant, Object>> byFeature : history.values()) {
+            boolean seen = false;
+            for (NavigableMap<Instant, Object> stored : byFeature.values()) {
+                if (!stored.isEmpty() && stored.firstKey().isBefore(to)) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (seen) {
+                known++;
+            }
+        }
+        return known;
+    }
+
+    /**
+     * Numeric summary of observed values: population standard
+     * deviation (the window is the population being described, not
+     * a sample of it) and quantiles by linear interpolation between
+     * closest ranks (the common "type 7" definition).
+     */
+    private static FeatureDistribution.NumericStats numericStats(List<Object> values) {
+        List<Double> sorted = sortedDoubles(values);
+        double mean = sorted.stream().mapToDouble(Double::doubleValue).average()
+                .orElseThrow();
+        double variance = sorted.stream()
+                .mapToDouble(value -> (value - mean) * (value - mean))
+                .average().orElseThrow();
+        return new FeatureDistribution.NumericStats(
+                sorted.get(0), sorted.get(sorted.size() - 1), mean,
+                Math.sqrt(variance), quantile(sorted, 0.5), quantile(sorted, 0.25),
+                quantile(sorted, 0.75), quantile(sorted, 0.9));
+    }
+
+    private static List<Double> sortedDoubles(List<Object> values) {
+        List<Double> sorted = new ArrayList<>(values.size());
+        for (Object value : values) {
+            sorted.add(((Number) value).doubleValue());
+        }
+        Collections.sort(sorted);
+        return sorted;
+    }
+
+    /** Linear-interpolation quantile of an ascending list. */
+    private static double quantile(List<Double> sorted, double q) {
+        if (sorted.size() == 1) {
+            return sorted.get(0);
+        }
+        double position = q * (sorted.size() - 1);
+        int lower = (int) Math.floor(position);
+        int upper = Math.min(lower + 1, sorted.size() - 1);
+        double fraction = position - lower;
+        return sorted.get(lower) + fraction * (sorted.get(upper) - sorted.get(lower));
+    }
+
+    /** Category counts, most frequent first, ties by category name. */
+    private static Map<String, Integer> categoryCounts(List<Object> values) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (Object value : values) {
+            counts.merge(String.valueOf(value), 1, Integer::sum);
+        }
+        List<Map.Entry<String, Integer>> ordered = new ArrayList<>(counts.entrySet());
+        ordered.sort((a, b) -> {
+            int byCount = Integer.compare(b.getValue(), a.getValue());
+            return byCount != 0 ? byCount : a.getKey().compareTo(b.getKey());
+        });
+        Map<String, Integer> sorted = new LinkedHashMap<>();
+        ordered.forEach(entry -> sorted.put(entry.getKey(), entry.getValue()));
+        return sorted;
+    }
+
+    private static void requireWindow(Instant from, Instant to) {
+        Objects.requireNonNull(from, "from");
+        Objects.requireNonNull(to, "to");
+        if (!from.isBefore(to)) {
+            throw new IllegalArgumentException(
+                    "window must satisfy from < to, got [" + from + ", " + to + ")");
+        }
+    }
+
+    /** Named features for a report: non-empty, known, no duplicates. */
+    private List<String> checkedFeatureNames(List<String> featureNames, String report) {
+        Objects.requireNonNull(featureNames, "featureNames");
+        if (featureNames.isEmpty()) {
+            throw new IllegalArgumentException("a " + report + " needs at least one feature");
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (String featureName : featureNames) {
+            requireDefinition(featureName);
+            if (!seen.add(featureName)) {
+                throw new IllegalArgumentException(
+                        "duplicate feature '" + featureName + "' in " + report);
+            }
+        }
+        return featureNames;
+    }
+
+    /**
+     * Drift of one feature between a baseline window and a current
+     * window, each {@code [from, to)}: PSI for every type, KS and
+     * mean/median shift for numeric features, total variation and
+     * category movement for categorical and boolean ones. An empty
+     * window on either side is insufficient data, never "stable".
+     * See {@link FeatureDrift} for the full semantics.
+     */
+    public FeatureDrift drift(String featureName,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        requireWindow(baselineFrom, baselineTo);
+        requireWindow(currentFrom, currentTo);
+        return driftRow(featureName, baselineFrom, baselineTo, currentFrom, currentTo);
+    }
+
+    /** Drift of every registered feature, in registration order. */
+    public DriftReport drift(
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        requireWindow(baselineFrom, baselineTo);
+        requireWindow(currentFrom, currentTo);
+        return buildDriftReport("", featureNames(),
+                baselineFrom, baselineTo, currentFrom, currentTo);
+    }
+
+    /** Drift of the named features, in the order given. */
+    public DriftReport drift(List<String> featureNames,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        requireWindow(baselineFrom, baselineTo);
+        requireWindow(currentFrom, currentTo);
+        return buildDriftReport("", checkedFeatureNames(featureNames, "drift report"),
+                baselineFrom, baselineTo, currentFrom, currentTo);
+    }
+
+    /** Drift of exactly {@code view}'s features, in view order. */
+    public DriftReport drift(FeatureView view,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        Objects.requireNonNull(view, "view");
+        requireWindow(baselineFrom, baselineTo);
+        requireWindow(currentFrom, currentTo);
+        return buildDriftReport(view.id(), view.features(),
+                baselineFrom, baselineTo, currentFrom, currentTo);
+    }
+
+    /**
+     * Drift of a pinned view version by name — whether what a
+     * deployed model is fed still looks like its baseline. An
+     * unpublished name or version throws rather than silently
+     * reporting some other feature set.
+     */
+    public DriftReport drift(String viewName, int version,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        FeatureView view = requireView(viewName, version);
+        requireWindow(baselineFrom, baselineTo);
+        requireWindow(currentFrom, currentTo);
+        return buildDriftReport(view.id(), view.features(),
+                baselineFrom, baselineTo, currentFrom, currentTo);
+    }
+
+    private DriftReport buildDriftReport(String viewId, List<String> featureNames,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        List<FeatureDrift> rows = new ArrayList<>(featureNames.size());
+        for (String featureName : featureNames) {
+            rows.add(driftRow(featureName,
+                    baselineFrom, baselineTo, currentFrom, currentTo));
+        }
+        return new DriftReport(baselineFrom, baselineTo, currentFrom, currentTo,
+                viewId, rows);
+    }
+
+    private FeatureDrift driftRow(String featureName,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        FeatureDef def = requireDefinition(featureName);
+        Samples baselineSamples = collectSamples(featureName, baselineFrom, baselineTo);
+        Samples currentSamples = collectSamples(featureName, currentFrom, currentTo);
+        FeatureDistribution baseline = distributionRow(
+                featureName, baselineFrom, baselineTo, baselineSamples);
+        FeatureDistribution current = distributionRow(
+                featureName, currentFrom, currentTo, currentSamples);
+        boolean derivedFeature = derived.containsKey(featureName);
+        if (!baseline.observed() || !current.observed()) {
+            return new FeatureDrift(featureName, def.type(), derivedFeature,
+                    baseline, current, null, null, null, null, null, null,
+                    List.of(), List.of(), null, null);
+        }
+        if (def.type() == FeatureType.NUMERIC) {
+            List<Double> baselineValues = sortedDoubles(baselineSamples.values());
+            List<Double> currentValues = sortedDoubles(currentSamples.values());
+            FeatureDistribution.NumericStats base = baseline.numeric();
+            FeatureDistribution.NumericStats cur = current.numeric();
+            double pooledStdDev = Math.sqrt(
+                    (base.stdDev() * base.stdDev() + cur.stdDev() * cur.stdDev()) / 2);
+            // Explicit branches, not a ternary: a double-typed
+            // ternary would unbox the null this case needs.
+            Double standardized;
+            if (pooledStdDev == 0) {
+                standardized = cur.mean() == base.mean() ? Double.valueOf(0.0) : null;
+            } else {
+                standardized = (cur.mean() - base.mean()) / pooledStdDev;
+            }
+            return new FeatureDrift(featureName, def.type(), derivedFeature,
+                    baseline, current,
+                    numericPsi(baselineValues, currentValues),
+                    ksStatistic(baselineValues, currentValues),
+                    null, cur.mean() - base.mean(), standardized,
+                    cur.median() - base.median(), List.of(), List.of(), null, null);
+        }
+        Map<String, Double> baselineShares = baseline.categoryShares();
+        Map<String, Double> currentShares = current.categoryShares();
+        Set<String> categories = new LinkedHashSet<>();
+        categories.addAll(baselineShares.keySet());
+        categories.addAll(currentShares.keySet());
+        List<String> newCategories = new ArrayList<>();
+        List<String> disappearedCategories = new ArrayList<>();
+        String largestCategory = null;
+        double largestShift = 0;
+        double totalVariation = 0;
+        List<String> ordered = new ArrayList<>(categories);
+        Collections.sort(ordered);
+        for (String category : ordered) {
+            double expected = baselineShares.getOrDefault(category, 0.0);
+            double actual = currentShares.getOrDefault(category, 0.0);
+            if (expected == 0) {
+                newCategories.add(category);
+            }
+            if (actual == 0) {
+                disappearedCategories.add(category);
+            }
+            totalVariation += Math.abs(actual - expected);
+            double shift = actual - expected;
+            if (largestCategory == null
+                    || Math.abs(shift) > Math.abs(largestShift)) {
+                largestCategory = category;
+                largestShift = shift;
+            }
+        }
+        return new FeatureDrift(featureName, def.type(), derivedFeature,
+                baseline, current,
+                categoricalPsi(baselineShares, currentShares, ordered),
+                null, totalVariation / 2, null, null, null,
+                newCategories, disappearedCategories, largestCategory, largestShift);
+    }
+
+    /**
+     * PSI over baseline-decile bins. Edges are the baseline's
+     * 10th–90th percentiles, de-duplicated (tied values collapse
+     * bins rather than inventing empty ones); a constant baseline
+     * keeps its single value as the one edge, so any movement off
+     * it lands in the other bin and reads as the large shift it is.
+     * Expected shares are the baseline's actual bin shares, not an
+     * assumed tenth each.
+     */
+    private static double numericPsi(List<Double> baseline, List<Double> current) {
+        List<Double> edges = new ArrayList<>();
+        for (int decile = 1; decile <= 9; decile++) {
+            double edge = quantile(baseline, decile / 10.0);
+            if (edges.isEmpty() || edge > edges.get(edges.size() - 1)) {
+                edges.add(edge);
+            }
+        }
+        if (edges.isEmpty()) {
+            edges.add(baseline.get(0));
+        }
+        double[] expected = binShares(baseline, edges);
+        double[] actual = binShares(current, edges);
+        return psi(expected, actual);
+    }
+
+    /** Share of values in each {@code (-inf, e1], (e1, e2], …} bin. */
+    private static double[] binShares(List<Double> values, List<Double> edges) {
+        double[] shares = new double[edges.size() + 1];
+        for (double value : values) {
+            int bin = 0;
+            while (bin < edges.size() && value > edges.get(bin)) {
+                bin++;
+            }
+            shares[bin]++;
+        }
+        for (int i = 0; i < shares.length; i++) {
+            shares[i] /= values.size();
+        }
+        return shares;
+    }
+
+    /** PSI over the union of categories seen on either side. */
+    private static double categoricalPsi(
+            Map<String, Double> baselineShares,
+            Map<String, Double> currentShares,
+            List<String> categories) {
+        double[] expected = new double[categories.size()];
+        double[] actual = new double[categories.size()];
+        for (int i = 0; i < categories.size(); i++) {
+            expected[i] = baselineShares.getOrDefault(categories.get(i), 0.0);
+            actual[i] = currentShares.getOrDefault(categories.get(i), 0.0);
+        }
+        return psi(expected, actual);
+    }
+
+    /**
+     * {@code sum (actual - expected) * ln(actual / expected)} with
+     * each share floored at 0.0001, so an appearing or vanishing
+     * bin is large but finite instead of infinite.
+     */
+    private static double psi(double[] expected, double[] actual) {
+        double total = 0;
+        for (int i = 0; i < expected.length; i++) {
+            double e = Math.max(expected[i], 0.0001);
+            double a = Math.max(actual[i], 0.0001);
+            total += (a - e) * Math.log(a / e);
+        }
+        return total;
+    }
+
+    /**
+     * Two-sample Kolmogorov–Smirnov statistic: the largest gap
+     * between the empirical CDFs, judged at the observed values
+     * (where the gap can actually change).
+     */
+    private static double ksStatistic(List<Double> baseline, List<Double> current) {
+        Set<Double> points = new LinkedHashSet<>();
+        points.addAll(baseline);
+        points.addAll(current);
+        double largest = 0;
+        for (double point : points) {
+            double gap = Math.abs(cdf(baseline, point) - cdf(current, point));
+            largest = Math.max(largest, gap);
+        }
+        return largest;
+    }
+
+    /** Fraction of an ascending list at or below {@code point}. */
+    private static double cdf(List<Double> sorted, double point) {
+        int low = 0;
+        int high = sorted.size();
+        while (low < high) {
+            int middle = (low + high) / 2;
+            if (sorted.get(middle) <= point) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        return (double) low / sorted.size();
     }
 
     // --------------------------------------------------------- training set
