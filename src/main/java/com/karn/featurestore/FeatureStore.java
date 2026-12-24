@@ -660,20 +660,8 @@ public final class FeatureStore {
 
     /** Freshness of the named features, in the order given. */
     public FreshnessReport freshness(List<String> featureNames, Instant at) {
-        Objects.requireNonNull(featureNames, "featureNames");
-        if (featureNames.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "a freshness report needs at least one feature");
-        }
-        Set<String> seen = new LinkedHashSet<>();
-        for (String featureName : featureNames) {
-            requireDefinition(featureName);
-            if (!seen.add(featureName)) {
-                throw new IllegalArgumentException(
-                        "duplicate feature '" + featureName + "' in freshness report");
-            }
-        }
-        return buildFreshnessReport("", featureNames, at);
+        return buildFreshnessReport(
+                "", checkedFeatureNames(featureNames, "freshness report"), at);
     }
 
     /** Freshness of one feature across every known entity at {@code at}. */
