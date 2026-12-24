@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# HTTP serving API examples. Start a server first (the demo binds an
+# ephemeral loopback port; for these examples run your own on 8080),
+# then walk the routes:
+set -euo pipefail
+BASE="${BASE:-http://127.0.0.1:8080}"
+
+# Liveness + registry sizes
+curl -s "$BASE/health"; echo
+
+# What is registered? Derived features carry their inputs.
+curl -s "$BASE/features"; echo
+curl -s "$BASE/features/avg_txn_value"; echo
+
+# Published views: latest, and one exact pinned version.
+curl -s "$BASE/views/churn"; echo
+curl -s "$BASE/views/churn/v1"; echo
+
+# Serve a pinned vector point-in-time (what the model saw then),
+# with defaulted entries named.
+curl -s "$BASE/entities/user-42/views/churn?version=1&at=2026-12-20T00:00:00Z"; echo
+
+# Serve an ad-hoc feature list; omit at= to serve "now".
+curl -s "$BASE/entities/user-42/features?names=plan,txn_count_7d,avg_txn_value&at=2026-12-05T00:00:00Z"; echo
+
+# Ingest one row, then serve it back.
+curl -s -X POST "$BASE/ingest" -H 'Content-Type: application/json' \
+  -d '{"entity_id":"user-43","feature":"plan","value":"team","event_time":"2026-12-19T00:00:00Z"}'; echo
+curl -s "$BASE/entities/user-43/features?names=plan&at=2026-12-20T00:00:00Z"; echo
+
+# Batch ingest: good rows land, bad rows are reported by line.
+curl -s -X POST "$BASE/ingest/batch?format=jsonl" -H 'Content-Type: application/x-ndjson' \
+  --data-binary @examples/batch.jsonl; echo
+curl -s -X POST "$BASE/ingest/batch?format=csv" -H 'Content-Type: text/csv' \
+  --data-binary @examples/batch.csv; echo
