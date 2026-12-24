@@ -42,6 +42,10 @@ import java.util.concurrent.Executors;
  *   <li>{@code POST /ingest/batch?format=jsonl|csv} — a batch body;
  *       good rows land, bad rows are reported by line, exactly as
  *       the library batch ingestion behaves</li>
+ *   <li>{@code GET /freshness?at=<instant>} — per-feature
+ *       staleness/coverage across every known entity at that instant
+ *       (default now); {@code view} + {@code version} scope it to a
+ *       pinned view, {@code GET /freshness/{name}} is one feature</li>
  * </ul>
  *
  * <p>The store is not thread-safe, so every request runs under the
@@ -155,6 +159,9 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         } else if (path.size() >= 3 && path.get(0).equals("entities")) {
             requireMethod(method, "GET", "/entities/{id}/…");
             return serveEntity(path, query);
+        } else if (!path.isEmpty() && path.get(0).equals("freshness")) {
+            requireMethod(method, "GET", "/freshness");
+            return freshness(path, query);
         } else if (!path.isEmpty() && path.get(0).equals("ingest")) {
             requireMethod(method, "POST", "/ingest");
             return ingest(path, query, body);
@@ -345,6 +352,86 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                         "'at' must be an ISO-8601 instant or epoch seconds, got '" + raw + "'");
             }
         }
+    }
+
+    // ----------------------------------------------------- freshness report
+
+    private Response freshness(List<String> path, Map<String, String> query) {
+        Instant at = parseAt(query.get("at"));
+        if (path.size() == 2) {
+            String name = path.get(1);
+            if (store.definition(name).isEmpty()) {
+                throw new HttpError(404, "unknown feature '" + name + "'");
+            }
+            List<String> fields = new ArrayList<>();
+            fields.add(Json.field("at", Json.string(at.toString())));
+            fields.addAll(freshnessFields(store.freshness(name, at)));
+            return new Response(200, Json.object(fields.toArray(new String[0])));
+        }
+        if (path.size() != 1) {
+            throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+        }
+        FreshnessReport report;
+        String viewName = query.get("view");
+        if (viewName == null || viewName.isBlank()) {
+            if (query.containsKey("version")) {
+                throw new HttpError(400, "'version' needs a 'view' to pin");
+            }
+            report = store.freshness(at);
+        } else if (query.containsKey("version")) {
+            int version = parseVersion(query.get("version"));
+            if (store.view(viewName, version).isEmpty()) {
+                throw new HttpError(404, "unknown view '" + viewName + "@v" + version
+                        + "'; published versions are " + store.viewVersions(viewName));
+            }
+            report = store.freshness(viewName, version, at);
+        } else {
+            FeatureView view = store.view(viewName).orElseThrow(
+                    () -> new HttpError(404, "unknown view '" + viewName + "'"));
+            report = store.freshness(view, at);
+        }
+        List<String> rows = new ArrayList<>();
+        for (FeatureFreshness row : report.features()) {
+            rows.add(Json.object(freshnessFields(row).toArray(new String[0])));
+        }
+        List<String> fields = new ArrayList<>(List.of(
+                Json.field("at", Json.string(report.at().toString()))));
+        if (!report.viewId().isEmpty()) {
+            fields.add(Json.field("view", Json.string(report.viewId())));
+        }
+        fields.add(Json.field("entities", Json.value(report.entities())));
+        fields.add(Json.field("mean_fresh_rate", Json.value(report.meanFreshRate())));
+        fields.add(Json.field("fully_fresh", Json.value(report.fullyFresh())));
+        fields.add(Json.field("features", Json.array(rows)));
+        return new Response(200, Json.object(fields.toArray(new String[0])));
+    }
+
+    private List<String> freshnessFields(FeatureFreshness row) {
+        return List.of(
+                Json.field("feature", Json.string(row.featureName())),
+                Json.field("derived", Json.value(row.derived())),
+                Json.field("status", Json.string(row.status().name())),
+                Json.field("ttl_seconds", row.ttl() == null
+                        ? "null" : Json.value(row.ttl().toSeconds())),
+                Json.field("entities", Json.value(row.entities())),
+                Json.field("fresh", Json.value(row.fresh())),
+                Json.field("stale", Json.value(row.stale())),
+                Json.field("missing", Json.value(row.missing())),
+                Json.field("unavailable", Json.value(row.unavailable())),
+                Json.field("fresh_rate", Json.value(row.freshRate())),
+                Json.field("present_rate", Json.value(row.presentRate())),
+                Json.field("newest_event_time", row.newestEventTime() == null
+                        ? "null" : Json.string(row.newestEventTime().toString())),
+                Json.field("oldest_event_time", row.oldestEventTime() == null
+                        ? "null" : Json.string(row.oldestEventTime().toString())),
+                Json.field("median_age_seconds", row.medianAge() == null
+                        ? "null" : Json.value(row.medianAge().toMillis() / 1000.0)),
+                Json.field("max_age_seconds", row.maxAge() == null
+                        ? "null" : Json.value(row.maxAge().toMillis() / 1000.0)),
+                Json.field("stale_entities", Json.stringArray(row.staleEntityIds())),
+                Json.field("missing_entities", Json.stringArray(row.missingEntityIds())),
+                Json.field("unavailable_entities",
+                        Json.stringArray(row.unavailableEntityIds())));
     }
 
     // ------------------------------------------------------------ ingestion
