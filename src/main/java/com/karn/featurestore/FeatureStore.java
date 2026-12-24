@@ -879,8 +879,12 @@ public final class FeatureStore {
     }
 
     private FeatureDistribution distributionRow(String featureName, Instant from, Instant to) {
+        return distributionRow(featureName, from, to, collectSamples(featureName, from, to));
+    }
+
+    private FeatureDistribution distributionRow(
+            String featureName, Instant from, Instant to, Samples samples) {
         FeatureDef def = requireDefinition(featureName);
-        Samples samples = collectSamples(featureName, from, to);
         FeatureDistribution.NumericStats numeric = null;
         Map<String, Integer> categoryCounts = Map.of();
         if (def.type() == FeatureType.NUMERIC) {
@@ -1066,6 +1070,257 @@ public final class FeatureStore {
             }
         }
         return featureNames;
+    }
+
+    /**
+     * Drift of one feature between a baseline window and a current
+     * window, each {@code [from, to)}: PSI for every type, KS and
+     * mean/median shift for numeric features, total variation and
+     * category movement for categorical and boolean ones. An empty
+     * window on either side is insufficient data, never "stable".
+     * See {@link FeatureDrift} for the full semantics.
+     */
+    public FeatureDrift drift(String featureName,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        requireWindow(baselineFrom, baselineTo);
+        requireWindow(currentFrom, currentTo);
+        return driftRow(featureName, baselineFrom, baselineTo, currentFrom, currentTo);
+    }
+
+    /** Drift of every registered feature, in registration order. */
+    public DriftReport drift(
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        requireWindow(baselineFrom, baselineTo);
+        requireWindow(currentFrom, currentTo);
+        return buildDriftReport("", featureNames(),
+                baselineFrom, baselineTo, currentFrom, currentTo);
+    }
+
+    /** Drift of the named features, in the order given. */
+    public DriftReport drift(List<String> featureNames,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        requireWindow(baselineFrom, baselineTo);
+        requireWindow(currentFrom, currentTo);
+        return buildDriftReport("", checkedFeatureNames(featureNames, "drift report"),
+                baselineFrom, baselineTo, currentFrom, currentTo);
+    }
+
+    /** Drift of exactly {@code view}'s features, in view order. */
+    public DriftReport drift(FeatureView view,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        Objects.requireNonNull(view, "view");
+        requireWindow(baselineFrom, baselineTo);
+        requireWindow(currentFrom, currentTo);
+        return buildDriftReport(view.id(), view.features(),
+                baselineFrom, baselineTo, currentFrom, currentTo);
+    }
+
+    /**
+     * Drift of a pinned view version by name — whether what a
+     * deployed model is fed still looks like its baseline. An
+     * unpublished name or version throws rather than silently
+     * reporting some other feature set.
+     */
+    public DriftReport drift(String viewName, int version,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        FeatureView view = requireView(viewName, version);
+        requireWindow(baselineFrom, baselineTo);
+        requireWindow(currentFrom, currentTo);
+        return buildDriftReport(view.id(), view.features(),
+                baselineFrom, baselineTo, currentFrom, currentTo);
+    }
+
+    private DriftReport buildDriftReport(String viewId, List<String> featureNames,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        List<FeatureDrift> rows = new ArrayList<>(featureNames.size());
+        for (String featureName : featureNames) {
+            rows.add(driftRow(featureName,
+                    baselineFrom, baselineTo, currentFrom, currentTo));
+        }
+        return new DriftReport(baselineFrom, baselineTo, currentFrom, currentTo,
+                viewId, rows);
+    }
+
+    private FeatureDrift driftRow(String featureName,
+            Instant baselineFrom, Instant baselineTo,
+            Instant currentFrom, Instant currentTo) {
+        FeatureDef def = requireDefinition(featureName);
+        Samples baselineSamples = collectSamples(featureName, baselineFrom, baselineTo);
+        Samples currentSamples = collectSamples(featureName, currentFrom, currentTo);
+        FeatureDistribution baseline = distributionRow(
+                featureName, baselineFrom, baselineTo, baselineSamples);
+        FeatureDistribution current = distributionRow(
+                featureName, currentFrom, currentTo, currentSamples);
+        boolean derivedFeature = derived.containsKey(featureName);
+        if (!baseline.observed() || !current.observed()) {
+            return new FeatureDrift(featureName, def.type(), derivedFeature,
+                    baseline, current, null, null, null, null, null, null,
+                    List.of(), List.of(), null, null);
+        }
+        if (def.type() == FeatureType.NUMERIC) {
+            List<Double> baselineValues = sortedDoubles(baselineSamples.values());
+            List<Double> currentValues = sortedDoubles(currentSamples.values());
+            FeatureDistribution.NumericStats base = baseline.numeric();
+            FeatureDistribution.NumericStats cur = current.numeric();
+            double pooledStdDev = Math.sqrt(
+                    (base.stdDev() * base.stdDev() + cur.stdDev() * cur.stdDev()) / 2);
+            // Explicit branches, not a ternary: a double-typed
+            // ternary would unbox the null this case needs.
+            Double standardized;
+            if (pooledStdDev == 0) {
+                standardized = cur.mean() == base.mean() ? Double.valueOf(0.0) : null;
+            } else {
+                standardized = (cur.mean() - base.mean()) / pooledStdDev;
+            }
+            return new FeatureDrift(featureName, def.type(), derivedFeature,
+                    baseline, current,
+                    numericPsi(baselineValues, currentValues),
+                    ksStatistic(baselineValues, currentValues),
+                    null, cur.mean() - base.mean(), standardized,
+                    cur.median() - base.median(), List.of(), List.of(), null, null);
+        }
+        Map<String, Double> baselineShares = baseline.categoryShares();
+        Map<String, Double> currentShares = current.categoryShares();
+        Set<String> categories = new LinkedHashSet<>();
+        categories.addAll(baselineShares.keySet());
+        categories.addAll(currentShares.keySet());
+        List<String> newCategories = new ArrayList<>();
+        List<String> disappearedCategories = new ArrayList<>();
+        String largestCategory = null;
+        double largestShift = 0;
+        double totalVariation = 0;
+        List<String> ordered = new ArrayList<>(categories);
+        Collections.sort(ordered);
+        for (String category : ordered) {
+            double expected = baselineShares.getOrDefault(category, 0.0);
+            double actual = currentShares.getOrDefault(category, 0.0);
+            if (expected == 0) {
+                newCategories.add(category);
+            }
+            if (actual == 0) {
+                disappearedCategories.add(category);
+            }
+            totalVariation += Math.abs(actual - expected);
+            double shift = actual - expected;
+            if (largestCategory == null
+                    || Math.abs(shift) > Math.abs(largestShift)) {
+                largestCategory = category;
+                largestShift = shift;
+            }
+        }
+        return new FeatureDrift(featureName, def.type(), derivedFeature,
+                baseline, current,
+                categoricalPsi(baselineShares, currentShares, ordered),
+                null, totalVariation / 2, null, null, null,
+                newCategories, disappearedCategories, largestCategory, largestShift);
+    }
+
+    /**
+     * PSI over baseline-decile bins. Edges are the baseline's
+     * 10th–90th percentiles, de-duplicated (tied values collapse
+     * bins rather than inventing empty ones); a constant baseline
+     * keeps its single value as the one edge, so any movement off
+     * it lands in the other bin and reads as the large shift it is.
+     * Expected shares are the baseline's actual bin shares, not an
+     * assumed tenth each.
+     */
+    private static double numericPsi(List<Double> baseline, List<Double> current) {
+        List<Double> edges = new ArrayList<>();
+        for (int decile = 1; decile <= 9; decile++) {
+            double edge = quantile(baseline, decile / 10.0);
+            if (edges.isEmpty() || edge > edges.get(edges.size() - 1)) {
+                edges.add(edge);
+            }
+        }
+        if (edges.isEmpty()) {
+            edges.add(baseline.get(0));
+        }
+        double[] expected = binShares(baseline, edges);
+        double[] actual = binShares(current, edges);
+        return psi(expected, actual);
+    }
+
+    /** Share of values in each {@code (-inf, e1], (e1, e2], …} bin. */
+    private static double[] binShares(List<Double> values, List<Double> edges) {
+        double[] shares = new double[edges.size() + 1];
+        for (double value : values) {
+            int bin = 0;
+            while (bin < edges.size() && value > edges.get(bin)) {
+                bin++;
+            }
+            shares[bin]++;
+        }
+        for (int i = 0; i < shares.length; i++) {
+            shares[i] /= values.size();
+        }
+        return shares;
+    }
+
+    /** PSI over the union of categories seen on either side. */
+    private static double categoricalPsi(
+            Map<String, Double> baselineShares,
+            Map<String, Double> currentShares,
+            List<String> categories) {
+        double[] expected = new double[categories.size()];
+        double[] actual = new double[categories.size()];
+        for (int i = 0; i < categories.size(); i++) {
+            expected[i] = baselineShares.getOrDefault(categories.get(i), 0.0);
+            actual[i] = currentShares.getOrDefault(categories.get(i), 0.0);
+        }
+        return psi(expected, actual);
+    }
+
+    /**
+     * {@code sum (actual - expected) * ln(actual / expected)} with
+     * each share floored at 0.0001, so an appearing or vanishing
+     * bin is large but finite instead of infinite.
+     */
+    private static double psi(double[] expected, double[] actual) {
+        double total = 0;
+        for (int i = 0; i < expected.length; i++) {
+            double e = Math.max(expected[i], 0.0001);
+            double a = Math.max(actual[i], 0.0001);
+            total += (a - e) * Math.log(a / e);
+        }
+        return total;
+    }
+
+    /**
+     * Two-sample Kolmogorov–Smirnov statistic: the largest gap
+     * between the empirical CDFs, judged at the observed values
+     * (where the gap can actually change).
+     */
+    private static double ksStatistic(List<Double> baseline, List<Double> current) {
+        Set<Double> points = new LinkedHashSet<>();
+        points.addAll(baseline);
+        points.addAll(current);
+        double largest = 0;
+        for (double point : points) {
+            double gap = Math.abs(cdf(baseline, point) - cdf(current, point));
+            largest = Math.max(largest, gap);
+        }
+        return largest;
+    }
+
+    /** Fraction of an ascending list at or below {@code point}. */
+    private static double cdf(List<Double> sorted, double point) {
+        int low = 0;
+        int high = sorted.size();
+        while (low < high) {
+            int middle = (low + high) / 2;
+            if (sorted.get(middle) <= point) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        return (double) low / sorted.size();
     }
 
     // --------------------------------------------------------- training set
