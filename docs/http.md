@@ -38,6 +38,10 @@ store's monitor and queue instead of racing.
 | `POST /ingest/batch?format=jsonl\|csv` | a batch body → counts plus per-row errors |
 | `GET /freshness?at=…` | per-feature staleness/coverage across every known entity; `view`+`version` scope to a pinned view |
 | `GET /freshness/{name}?at=…` | one feature's freshness row, or 404 |
+| `GET /distribution?from=…&to=…` | per-feature distribution of observed values over `[from, to)`; `view`+`version` scope to a pinned view |
+| `GET /distribution/{name}?from=…&to=…` | one feature's distribution, or 404 |
+| `GET /drift?baseline_from=…&baseline_to=…&current_from=…&current_to=…` | per-feature drift between the two windows, with `drifted` / `insufficient_data` lists; `view`+`version` scope |
+| `GET /drift/{name}?baseline_from=…&…` | one feature's drift row, or 404 |
 
 ## Serving semantics
 
@@ -95,6 +99,25 @@ rebuilds the report for an incident. Scope it to what a deployed
 model reads with `?view=churn&version=1`; omit `version` for the
 latest, which the response names. Bucket rules are in
 [freshness.md](freshness.md).
+
+## Distribution and drift semantics
+
+`GET /distribution` describes what each feature's observed values
+looked like over `[from, to)`: observation and entity counts,
+coverage of the known population, numeric summary
+(`min`/`max`/`mean`/`std_dev`/`median`/`p25`/`p75`/`p90`, or
+`null`) and per-category `count`/`share`. `GET /drift` compares a
+baseline window with a current one: `status`
+(`STABLE`/`MODERATE`/`SIGNIFICANT`/`INSUFFICIENT_DATA`), `psi`,
+the type-specific metrics (`ks_statistic` and mean/median shift
+for numeric, `total_variation` and category movement for
+categorical/boolean — the others `null`), and both windows'
+distributions nested as `baseline` / `current`. An empty window
+is `INSUFFICIENT_DATA` with `psi: null`, never a stable reading.
+Window bounds are required query parameters (a missing one is a
+400, not a guessed default) and accept an ISO-8601 instant or
+epoch seconds; `view`/`version` scoping matches freshness.
+Window, sampling and scoring rules are in [drift.md](drift.md).
 
 Runnable curl examples are in
 [examples/http.sh](../examples/http.sh).
