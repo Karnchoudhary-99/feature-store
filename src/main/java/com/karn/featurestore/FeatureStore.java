@@ -1415,6 +1415,43 @@ public final class FeatureStore {
         return new ErasureResult(entityId, null, true, removed, affected);
     }
 
+    /**
+     * Erases one feature's history for one entity — consent withdrawn
+     * for a single signal, or one poisoned feature scrubbed — leaving
+     * the entity's other features intact. Erasing the entity's last
+     * remaining feature removes the entity entirely, so
+     * {@link #entityIds()} and freshness denominators stay honest.
+     *
+     * <p>A derived feature stores nothing, so erasing it directly is
+     * refused with its inputs named: erase the inputs and the derived
+     * value goes with them. Idempotent like {@link #eraseEntity}:
+     * an entity (or feature history) that is not there reports
+     * {@code existed=false} instead of failing.
+     */
+    public ErasureResult eraseEntityFeature(String entityId, String featureName) {
+        requireEntityId(entityId);
+        requireDefinition(featureName);
+        DerivedFeature feature = derived.get(featureName);
+        if (feature != null) {
+            throw new IllegalArgumentException(
+                    "feature '" + featureName + "' is derived from " + feature.inputs()
+                            + " and stores no values; erase its inputs instead");
+        }
+        Map<String, NavigableMap<Instant, Object>> byFeature = history.get(entityId);
+        if (byFeature == null) {
+            return new ErasureResult(entityId, featureName, false, 0, List.of());
+        }
+        NavigableMap<Instant, Object> values = byFeature.remove(featureName);
+        if (values == null) {
+            return new ErasureResult(entityId, featureName, false, 0, List.of());
+        }
+        if (byFeature.isEmpty()) {
+            history.remove(entityId);
+        }
+        return new ErasureResult(
+                entityId, featureName, true, values.size(), List.of(featureName));
+    }
+
     private static void requireEntityId(String entityId) {
         Objects.requireNonNull(entityId, "entityId");
         if (entityId.isBlank()) {
