@@ -63,6 +63,16 @@ class SnapshotFileTest {
     }
 
     @Test
+    void checkedInExampleSnapshotLoads() throws IOException {
+        // The example in examples/ is documentation; keep it honest.
+        FeatureStore back = StoreSnapshot.load(Path.of("examples/snapshot.jsonl"));
+        assertEquals(List.of(1), back.viewVersions("churn"));
+        assertEquals("pro", back.latest("user-42", "plan").orElseThrow().value());
+        assertEquals("free", back.asOf("user-42", "plan",
+                Instant.parse("2026-12-05T00:00:00Z")).orElseThrow().value());
+    }
+
+    @Test
     void loadingAMissingFileFailsLoudly() {
         assertThrows(IOException.class,
                 () -> StoreSnapshot.load(dir.resolve("nope.snapshot.jsonl")));

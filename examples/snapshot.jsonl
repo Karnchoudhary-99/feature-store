@@ -1,0 +1,8 @@
+{"kind":"header","format":"feature-store-snapshot","version":1}
+{"kind":"feature","name":"txn_count_7d","type":"NUMERIC","default":0,"ttl":"PT168H"}
+{"kind":"feature","name":"plan","type":"CATEGORICAL","default":"free","ttl":null}
+{"kind":"view","name":"churn","version":1,"features":"plan,txn_count_7d","description":"features the churn model was trained on"}
+{"kind":"value","entity_id":"user-42","feature":"plan","value":"free","event_time":"2026-12-01T00:00:00Z"}
+{"kind":"value","entity_id":"user-42","feature":"txn_count_7d","value":12,"event_time":"2026-12-03T00:00:00Z"}
+{"kind":"value","entity_id":"user-42","feature":"plan","value":"pro","event_time":"2026-12-11T00:00:00Z"}
+{"kind":"end","features":2,"derived":0,"views":1,"values":3,"entities":1}
