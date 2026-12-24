@@ -54,6 +54,7 @@ public final class FeatureStoreCli {
                 case "view" -> view(rest, out);
                 case "views" -> views(rest, out);
                 case "ingest" -> ingest(rest, out);
+                case "serve" -> serve(rest, out);
                 case "stats" -> stats(rest, out);
                 default -> throw new IllegalArgumentException(
                         "unknown command '" + command + "' (try: help)");
@@ -81,6 +82,9 @@ public final class FeatureStoreCli {
                   ingest     record one value: --entity --feature --value --at
                              (--at is an ISO-8601 instant or epoch seconds;
                              it is required, never silently "now")
+                  serve      serve a vector: --entity
+                             (--features a,b,c | --view churn@v1) [--at instant]
+                             defaulted entries are named, never hidden
                   stats      snapshot counts as JSON
                   help       this text
 
@@ -195,6 +199,50 @@ public final class FeatureStoreCli {
                         Json.field("value", Json.value(def.type().normalize(feature, value))),
                         Json.field("event_time", Json.string(at.toString())))),
                 Json.field("stats", statsJson(stats))));
+        return 0;
+    }
+
+    private static int serve(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(
+                args, Set.of("store", "entity", "features", "view", "at"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        String entity = cli.require("entity");
+        String featuresFlag = cli.get("features");
+        String viewFlag = cli.get("view");
+        if ((featuresFlag == null) == (viewFlag == null)) {
+            throw new IllegalArgumentException(
+                    "give exactly one of --features a,b,c or --view name@vN");
+        }
+        Instant at = cli.get("at") == null ? Instant.now() : parseInstant(cli.get("at"), "at");
+        FeatureStore store = load(path);
+        FeatureVector vector;
+        String viewId = null;
+        if (viewFlag != null) {
+            java.util.regex.Matcher pin = java.util.regex.Pattern
+                    .compile("([a-z][a-z0-9_]*)@v([0-9]+)").matcher(viewFlag.strip());
+            if (!pin.matches()) {
+                throw new IllegalArgumentException(
+                        "--view must be a pin like churn@v1, got '" + viewFlag + "'");
+            }
+            int version = positiveInt(pin.group(2), "view");
+            vector = store.vector(entity, pin.group(1), version, at);
+            viewId = pin.group(1) + "@v" + version;
+        } else {
+            vector = store.vector(entity, parseNameList(featuresFlag, "features"), at);
+        }
+        List<String> values = vector.names().stream()
+                .map(name -> Json.field(name, Json.value(vector.get(name))))
+                .toList();
+        List<String> defaulted = vector.names().stream()
+                .filter(vector::wasDefaulted)
+                .map(Json::string)
+                .toList();
+        out.println(Json.object(
+                Json.field("entity_id", Json.string(entity)),
+                Json.field("at", Json.string(at.toString())),
+                Json.field("view", viewId == null ? "null" : Json.string(viewId)),
+                Json.field("values", Json.object(values.toArray(String[]::new))),
+                Json.field("defaulted", Json.array(defaulted))));
         return 0;
     }
 
