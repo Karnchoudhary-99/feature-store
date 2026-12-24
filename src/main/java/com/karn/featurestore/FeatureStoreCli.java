@@ -55,6 +55,7 @@ public final class FeatureStoreCli {
                 case "views" -> views(rest, out);
                 case "ingest" -> ingest(rest, out);
                 case "serve" -> serve(rest, out);
+                case "ingest-batch" -> ingestBatch(rest, out);
                 case "stats" -> stats(rest, out);
                 default -> throw new IllegalArgumentException(
                         "unknown command '" + command + "' (try: help)");
@@ -85,6 +86,10 @@ public final class FeatureStoreCli {
                   serve      serve a vector: --entity
                              (--features a,b,c | --view churn@v1) [--at instant]
                              defaulted entries are named, never hidden
+                  ingest-batch  ingest a CSV/JSONL file: --file path
+                             [--format csv|jsonl] (default: from extension)
+                             good rows land, rejected rows are reported
+                             with line numbers; exit 1 if any row rejected
                   stats      snapshot counts as JSON
                   help       this text
 
@@ -244,6 +249,54 @@ public final class FeatureStoreCli {
                 Json.field("values", Json.object(values.toArray(String[]::new))),
                 Json.field("defaulted", Json.array(defaulted))));
         return 0;
+    }
+
+    private static int ingestBatch(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args, Set.of("store", "file", "format"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        Path file = Path.of(cli.require("file"));
+        String format = cli.get("format");
+        if (format == null) {
+            String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+            if (name.endsWith(".csv")) {
+                format = "csv";
+            } else if (name.endsWith(".jsonl") || name.endsWith(".ndjson")) {
+                format = "jsonl";
+            } else {
+                throw new IllegalArgumentException(
+                        "cannot tell the format of " + file
+                                + " from its name; pass --format csv or --format jsonl");
+            }
+        }
+        if (!format.equals("csv") && !format.equals("jsonl")) {
+            throw new IllegalArgumentException(
+                    "unknown format '" + format + "' (expected csv or jsonl)");
+        }
+        if (!Files.exists(file)) {
+            throw new IllegalArgumentException("batch file " + file + " does not exist");
+        }
+        String text = Files.readString(file, java.nio.charset.StandardCharsets.UTF_8);
+        FeatureStore store = load(path);
+        BatchIngestResult result = format.equals("csv")
+                ? store.ingestCsv(text)
+                : store.ingestJsonl(text);
+        // Good rows land even when neighbours are bad — save before
+        // reporting, so a rejected row never loses the accepted ones.
+        SnapshotStats stats = StoreSnapshot.save(store, path);
+        List<String> errors = result.errors().stream()
+                .map(error -> Json.object(
+                        Json.field("line", Integer.toString(error.line())),
+                        Json.field("raw", Json.string(error.raw())),
+                        Json.field("message", Json.string(error.message()))))
+                .toList();
+        out.println(Json.object(
+                Json.field("format", Json.string(format)),
+                Json.field("total_rows", Integer.toString(result.totalRows())),
+                Json.field("ingested", Integer.toString(result.ingested())),
+                Json.field("rejected", Integer.toString(result.rejected())),
+                Json.field("errors", Json.array(errors)),
+                Json.field("stats", statsJson(stats))));
+        return result.allIngested() ? 0 : 1;
     }
 
     /**
