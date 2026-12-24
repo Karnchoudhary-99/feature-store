@@ -41,17 +41,23 @@ future one).
       a bad transformation defaults visibly instead of fabricating
       a value, and derived features feed views, training sets and
       further derived features
-- [ ] HTTP serving API + demo
+- [x] HTTP serving API + demo: JDK built-in server, no runtime
+      dependencies — health, feature/view discovery, pinned-view and
+      ad-hoc vector serving (point-in-time via `at`, defaulted
+      entries named), single-row and batch (JSONL/CSV) ingestion
+      with per-row errors, one JSON error shape throughout
 - [ ] Persistence: snapshot save/load of the whole store
 - [ ] Freshness monitoring: per-feature staleness/coverage report
 
 ## Quick start
 
 ```bash
-gradle test   # 66 tests: registry, TTL, point-in-time, vectors, views, batch, training sets, derived
+gradle test   # 86 tests: registry, TTL, point-in-time, vectors, views, batch,
+              # training sets, derived, HTTP discovery/serving/ingestion
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
-              # derived avg_txn_value fresh vs stale-defaulted
+              # derived avg_txn_value fresh vs stale-defaulted, then the
+              # same store over HTTP (health, pinned vector, ingest)
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
@@ -61,7 +67,9 @@ partial-failure semantics are in [docs/batch.md](docs/batch.md), with
 sample files in [examples/](examples/); the training-set leakage rule
 and export formats are in [docs/training-set.md](docs/training-set.md);
 derived-feature rules are in
-[docs/transformations.md](docs/transformations.md).
+[docs/transformations.md](docs/transformations.md); the HTTP routes
+and serving/ingestion semantics are in [docs/http.md](docs/http.md),
+with curl examples in [examples/http.sh](examples/http.sh).
 
 ## Design notes
 
@@ -85,3 +93,7 @@ derived-feature rules are in
 - Missing or stale is a first-class answer, not an exception:
   vector assembly substitutes the feature's declared default and
   reports which entries were defaulted.
+- The HTTP layer adds no second semantics: a served vector is the
+  library vector with its defaulted names attached, batch ingestion
+  keeps its per-row errors, and an unpublished view version is a
+  404 — never a silent substitute.

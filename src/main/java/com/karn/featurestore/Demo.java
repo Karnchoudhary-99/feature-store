@@ -1,5 +1,9 @@
 package com.karn.featurestore;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -104,5 +108,46 @@ public final class Demo {
                     "  " + name + " = " + value
                             + (derived.wasDefaulted(name) ? "  (default)" : "")));
         }
+
+        // The same store over HTTP: health, a pinned-view vector, and
+        // one ingested row served straight back. Loopback, ephemeral
+        // port, closed when the demo ends.
+        try (FeatureStoreHttpServer http = new FeatureStoreHttpServer(store, 0)) {
+            http.start();
+            HttpClient client = HttpClient.newHttpClient();
+            String base = "http://127.0.0.1:" + http.port();
+            System.out.println("HTTP GET /health -> " + get(client, base + "/health"));
+            System.out.println("HTTP GET /entities/user-42/views/churn?version=1"
+                    + "&at=2026-12-20T00:00:00Z -> " + get(client,
+                            base + "/entities/user-42/views/churn?version=1"
+                                    + "&at=2026-12-20T00:00:00Z"));
+            HttpResponse<String> ingested = client.send(
+                    HttpRequest.newBuilder(URI.create(base + "/ingest"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(
+                                    "{\"entity_id\":\"user-43\",\"feature\":\"plan\","
+                                            + "\"value\":\"team\",\"event_time\":"
+                                            + "\"2026-12-19T00:00:00Z\"}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            System.out.println("HTTP POST /ingest -> " + ingested.statusCode()
+                    + " " + ingested.body());
+            System.out.println("HTTP GET /entities/user-43/features?names=plan"
+                    + "&at=2026-12-20T00:00:00Z -> " + get(client,
+                            base + "/entities/user-43/features?names=plan"
+                                    + "&at=2026-12-20T00:00:00Z"));
+        } catch (Exception e) {
+            // A sandbox that forbids loopback sockets should not fail
+            // the whole demo; say so plainly instead.
+            System.out.println("HTTP demo skipped (loopback unavailable here): "
+                    + e.getMessage());
+        }
+    }
+
+    private static String get(HttpClient client, String url) throws Exception {
+        HttpResponse<String> response = client.send(
+                HttpRequest.newBuilder(URI.create(url)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        return response.statusCode() + " " + response.body();
     }
 }

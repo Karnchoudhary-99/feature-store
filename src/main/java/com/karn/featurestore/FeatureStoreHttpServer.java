@@ -1,0 +1,478 @@
+package com.karn.featurestore;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.Executors;
+
+/**
+ * HTTP serving API over a {@link FeatureStore}, on the JDK's built-in
+ * HTTP server — no runtime dependencies, like the rest of the store.
+ *
+ * <p>Routes (all responses are JSON; failures are
+ * {@code {"error":"…"}} with a matching status code):
+ *
+ * <ul>
+ *   <li>{@code GET /health} — liveness plus registry sizes</li>
+ *   <li>{@code GET /features} / {@code GET /features/{name}} — the
+ *       registered definitions, derived ones flagged with inputs</li>
+ *   <li>{@code GET /views} / {@code GET /views/{name}} /
+ *       {@code GET /views/{name}/{version}} — published views
+ *       (latest, or one exact pinned version)</li>
+ *   <li>{@code GET /entities/{id}/features?names=a,b&at=<instant>} —
+ *       an online vector; {@code at} defaults to now and doubles as
+ *       the point-in-time read when given a past instant</li>
+ *   <li>{@code GET /entities/{id}/views/{name}?version=1&at=<instant>}
+ *       — a vector in pinned view order; omitting {@code version}
+ *       serves the latest and the response names the version served</li>
+ *   <li>{@code POST /ingest} — one JSON row
+ *       ({@code entity_id, feature, value, event_time})</li>
+ *   <li>{@code POST /ingest/batch?format=jsonl|csv} — a batch body;
+ *       good rows land, bad rows are reported by line, exactly as
+ *       the library batch ingestion behaves</li>
+ * </ul>
+ *
+ * <p>The store is not thread-safe, so every request runs under the
+ * store's monitor: concurrent callers queue instead of racing the
+ * history maps. Binds loopback by default — put a real gateway in
+ * front before exposing it beyond the host; there is deliberately
+ * no auth in this layer.
+ */
+public final class FeatureStoreHttpServer implements AutoCloseable {
+
+    /** Request bodies larger than this are refused with 413. */
+    static final int MAX_BODY_BYTES = 1 << 20;
+
+    private final FeatureStore store;
+    private final HttpServer server;
+
+    /** Loopback server; {@code port} 0 picks a free ephemeral port. */
+    public FeatureStoreHttpServer(FeatureStore store, int port) throws IOException {
+        this(store, InetAddress.getLoopbackAddress(), port);
+    }
+
+    public FeatureStoreHttpServer(FeatureStore store, InetAddress bind, int port)
+            throws IOException {
+        this.store = Objects.requireNonNull(store, "store");
+        Objects.requireNonNull(bind, "bind");
+        if (port < 0 || port > 65535) {
+            throw new IllegalArgumentException("port must be 0-65535, got " + port);
+        }
+        this.server = HttpServer.create(new InetSocketAddress(bind, port), 0);
+        this.server.createContext("/", this::handle);
+        this.server.setExecutor(Executors.newCachedThreadPool(runnable -> {
+            Thread thread = new Thread(runnable, "feature-store-http");
+            thread.setDaemon(true);
+            return thread;
+        }));
+    }
+
+    public void start() {
+        server.start();
+    }
+
+    /** The port actually bound (resolves the ephemeral port after start). */
+    public int port() {
+        return server.getAddress().getPort();
+    }
+
+    @Override
+    public void close() {
+        server.stop(0);
+    }
+
+    // -------------------------------------------------------------- routing
+
+    /** One routed response: HTTP status plus the JSON body. */
+    record Response(int status, String json) {
+    }
+
+    private void handle(HttpExchange exchange) throws IOException {
+        try {
+            String body = exchange.getRequestMethod().equals("POST")
+                    ? readBody(exchange) : "";
+            Response response = dispatch(exchange.getRequestMethod(),
+                    exchange.getRequestURI().getRawPath(),
+                    exchange.getRequestURI().getRawQuery(), body);
+            respond(exchange, response.status(), response.json());
+        } catch (HttpError error) {
+            respond(exchange, error.status, Json.error(error.getMessage()));
+        } finally {
+            exchange.close();
+        }
+    }
+
+    /**
+     * Routes one request without a socket: the socket adapter above is
+     * a thin shell over this, so routing, validation and JSON shapes
+     * are testable (and demoable) without binding a port. Errors come
+     * back as the same {@code {"error":"…"}} body a caller would see.
+     */
+    Response dispatch(String method, String rawPath, String rawQuery, String body) {
+        if (body != null && body.getBytes(StandardCharsets.UTF_8).length > MAX_BODY_BYTES) {
+            return new Response(413,
+                    Json.error("request body exceeds " + MAX_BODY_BYTES + " bytes"));
+        }
+        try {
+            synchronized (store) {
+                return route(method, rawPath, rawQuery, body == null ? "" : body);
+            }
+        } catch (HttpError error) {
+            return new Response(error.status, Json.error(error.getMessage()));
+        } catch (IllegalArgumentException error) {
+            return new Response(400, Json.error(String.valueOf(error.getMessage())));
+        } catch (RuntimeException error) {
+            // Never leak a stack trace to a caller; the shape stays JSON.
+            return new Response(500, Json.error("internal error"));
+        }
+    }
+
+    private Response route(String method, String rawPath, String rawQuery, String body) {
+        List<String> path = pathSegments(rawPath);
+        Map<String, String> query = queryParams(rawQuery);
+
+        if (path.equals(List.of("health"))) {
+            requireMethod(method, "GET", "/health");
+            return health();
+        } else if (!path.isEmpty() && path.get(0).equals("features")) {
+            requireMethod(method, "GET", "/features");
+            return features(path);
+        } else if (!path.isEmpty() && path.get(0).equals("views")) {
+            requireMethod(method, "GET", "/views");
+            return views(path);
+        } else if (path.size() >= 3 && path.get(0).equals("entities")) {
+            requireMethod(method, "GET", "/entities/{id}/…");
+            return serveEntity(path, query);
+        } else if (!path.isEmpty() && path.get(0).equals("ingest")) {
+            requireMethod(method, "POST", "/ingest");
+            return ingest(path, query, body);
+        } else {
+            throw new HttpError(404, "no such route: " + method + " /"
+                    + String.join("/", path));
+        }
+    }
+
+    private void requireMethod(String method, String expected, String route) {
+        if (!method.equals(expected)) {
+            throw new HttpError(405, route + " needs " + expected + ", got " + method);
+        }
+    }
+
+    // ------------------------------------------------------------ discovery
+
+    private Response health() {
+        return new Response(200, Json.object(
+                Json.field("status", Json.string("ok")),
+                Json.field("features", Json.value(store.featureNames().size())),
+                Json.field("derived_features", Json.value(store.derivedNames().size())),
+                Json.field("views", Json.value(store.viewNames().size())),
+                Json.field("entities", Json.value(store.entityIds().size()))));
+    }
+
+    private Response features(List<String> path) {
+        if (path.size() == 1) {
+            List<String> rendered = new ArrayList<>();
+            for (String name : store.featureNames()) {
+                rendered.add(featureJson(name));
+            }
+            return new Response(200,
+                    Json.object(Json.field("features", Json.array(rendered))));
+        }
+        if (path.size() == 2) {
+            String name = path.get(1);
+            if (store.definition(name).isEmpty()) {
+                throw new HttpError(404, "unknown feature '" + name + "'");
+            }
+            return new Response(200, featureJson(name));
+        }
+        throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+    }
+
+    private String featureJson(String name) {
+        FeatureDef def = store.definition(name).orElseThrow();
+        List<String> fields = new ArrayList<>(List.of(
+                Json.field("name", Json.string(def.name())),
+                Json.field("type", Json.string(def.type().name())),
+                Json.field("default", Json.value(def.defaultValue())),
+                Json.field("ttl_seconds", def.ttl() == null
+                        ? "null" : Json.value(def.ttl().toSeconds())),
+                Json.field("derived", Json.value(store.isDerived(name)))));
+        store.derivedFeature(name).ifPresent(derived -> fields.add(
+                Json.field("inputs", Json.stringArray(derived.inputs()))));
+        return Json.object(fields.toArray(new String[0]));
+    }
+
+    private Response views(List<String> path) {
+        if (path.size() == 1) {
+            List<String> rendered = new ArrayList<>();
+            for (String name : store.viewNames()) {
+                for (FeatureView view : store.views(name)) {
+                    rendered.add(viewJson(view));
+                }
+            }
+            return new Response(200,
+                    Json.object(Json.field("views", Json.array(rendered))));
+        }
+        if (path.size() == 2 || path.size() == 3) {
+            String name = path.get(1);
+            FeatureView view = path.size() == 2
+                    ? store.view(name).orElseThrow(
+                            () -> new HttpError(404, "unknown view '" + name + "'"))
+                    : store.view(name, parseVersion(path.get(2))).orElseThrow(
+                            () -> new HttpError(404, "unknown view '" + name + "@v"
+                                    + parseVersion(path.get(2)) + "'; published versions are "
+                                    + store.viewVersions(name)));
+            return new Response(200, viewJson(view));
+        }
+        throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+    }
+
+    private String viewJson(FeatureView view) {
+        return Json.object(
+                Json.field("name", Json.string(view.name())),
+                Json.field("version", Json.value(view.version())),
+                Json.field("id", Json.string(view.id())),
+                Json.field("features", Json.stringArray(view.features())),
+                Json.field("description", Json.string(view.description())));
+    }
+
+    /** Accepts {@code 2} and {@code v2}; anything else is a 400. */
+    private int parseVersion(String raw) {
+        String digits = raw.startsWith("v") ? raw.substring(1) : raw;
+        try {
+            int version = Integer.parseInt(digits);
+            if (version < 1) {
+                throw new NumberFormatException("version < 1");
+            }
+            return version;
+        } catch (NumberFormatException e) {
+            throw new HttpError(400, "view version must be a positive integer, got '"
+                    + raw + "'");
+        }
+    }
+
+    // -------------------------------------------------------------- serving
+
+    private Response serveEntity(List<String> path, Map<String, String> query) {
+        String entityId = path.get(1);
+        if (entityId.isBlank()) {
+            throw new HttpError(400, "entity id must not be blank");
+        }
+        Instant at = parseAt(query.get("at"));
+        if (path.size() == 3 && path.get(2).equals("features")) {
+            List<String> names = parseNames(query.get("names"));
+            FeatureVector vector = store.vector(entityId, names, at);
+            return new Response(200, vectorJson(entityId, null, at, vector));
+        }
+        if (path.size() == 4 && path.get(2).equals("views")) {
+            String viewName = path.get(3);
+            FeatureView view;
+            if (query.containsKey("version")) {
+                int version = parseVersion(query.get("version"));
+                view = store.view(viewName, version).orElseThrow(() -> new HttpError(404,
+                        "unknown view '" + viewName + "@v" + version
+                                + "'; published versions are " + store.viewVersions(viewName)));
+            } else {
+                view = store.view(viewName).orElseThrow(
+                        () -> new HttpError(404, "unknown view '" + viewName + "'"));
+            }
+            FeatureVector vector = store.vector(entityId, view, at);
+            return new Response(200, vectorJson(entityId, view.id(), at, vector));
+        }
+        throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+    }
+
+    private String vectorJson(String entityId, String viewId, Instant at,
+            FeatureVector vector) {
+        List<String> fields = new ArrayList<>();
+        fields.add(Json.field("entity_id", Json.string(entityId)));
+        if (viewId != null) {
+            fields.add(Json.field("view", Json.string(viewId)));
+        }
+        fields.add(Json.field("at", Json.string(at.toString())));
+        fields.add(Json.field("features", Json.scalarObject(vector.values())));
+        // Defaulted names in serving order, so a caller can tell real
+        // values from substitutes without a second lookup.
+        List<String> defaulted = vector.names().stream()
+                .filter(vector::wasDefaulted).toList();
+        fields.add(Json.field("defaulted", Json.stringArray(defaulted)));
+        return Json.object(fields.toArray(new String[0]));
+    }
+
+    private List<String> parseNames(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new HttpError(400,
+                    "query parameter 'names' is required (comma-separated feature names)");
+        }
+        List<String> names = new ArrayList<>();
+        for (String part : raw.split(",", -1)) {
+            String name = part.strip();
+            if (name.isEmpty()) {
+                throw new HttpError(400, "'names' contains an empty feature name");
+            }
+            if (names.contains(name)) {
+                throw new HttpError(400, "duplicate feature '" + name + "' in 'names'");
+            }
+            names.add(name);
+        }
+        return names;
+    }
+
+    /** {@code at} is an ISO-8601 instant or epoch seconds; absent means now. */
+    private Instant parseAt(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Instant.now();
+        }
+        try {
+            return Instant.parse(raw.strip());
+        } catch (DateTimeParseException notIso) {
+            try {
+                return Instant.ofEpochSecond(Long.parseLong(raw.strip()));
+            } catch (NumberFormatException | java.time.DateTimeException e) {
+                throw new HttpError(400,
+                        "'at' must be an ISO-8601 instant or epoch seconds, got '" + raw + "'");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ ingestion
+
+    private Response ingest(List<String> path, Map<String, String> query, String body) {
+        if (path.size() == 1) {
+            if (body.isBlank()) {
+                throw new HttpError(400, "request body must be one JSON row");
+            }
+            BatchIngestResult result = store.ingestJsonl(body.strip());
+            if (result.totalRows() != 1) {
+                throw new HttpError(400,
+                        "POST /ingest takes exactly one row; use /ingest/batch for many");
+            }
+            if (!result.errors().isEmpty()) {
+                throw new HttpError(400, result.errors().get(0).message());
+            }
+            return new Response(201,
+                    Json.object(Json.field("ingested", Json.value(1))));
+        }
+        if (path.size() == 2 && path.get(1).equals("batch")) {
+            String format = query.getOrDefault("format", "jsonl").strip().toLowerCase();
+            BatchIngestResult result = switch (format) {
+                case "jsonl" -> store.ingestJsonl(body);
+                case "csv" -> store.ingestCsv(body);
+                default -> throw new HttpError(400,
+                        "unknown batch format '" + format + "' (expected jsonl or csv)");
+            };
+            List<String> errors = new ArrayList<>();
+            for (BatchIngestResult.RowError error : result.errors()) {
+                errors.add(Json.object(
+                        Json.field("line", Json.value(error.line())),
+                        Json.field("message", Json.string(error.message()))));
+            }
+            return new Response(200, Json.object(
+                    Json.field("total", Json.value(result.totalRows())),
+                    Json.field("ingested", Json.value(result.ingested())),
+                    Json.field("rejected", Json.value(result.rejected())),
+                    Json.field("errors", Json.array(errors))));
+        }
+        throw new HttpError(404, "no such route: POST /" + String.join("/", path));
+    }
+
+    private String readBody(HttpExchange exchange) throws IOException {
+        try (InputStream in = exchange.getRequestBody()) {
+            byte[] body = in.readNBytes(MAX_BODY_BYTES + 1);
+            if (body.length > MAX_BODY_BYTES) {
+                throw new HttpError(413,
+                        "request body exceeds " + MAX_BODY_BYTES + " bytes");
+            }
+            return new String(body, StandardCharsets.UTF_8);
+        }
+    }
+
+    // --------------------------------------------------------------- plumbing
+
+    private void respond(HttpExchange exchange, int status, String json) throws IOException {
+        byte[] body = json.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        exchange.sendResponseHeaders(status, body.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(body);
+        }
+    }
+
+    /** Splits the raw path and percent-decodes each segment ('+' stays '+'). */
+    private List<String> pathSegments(String rawPath) {
+        List<String> segments = new ArrayList<>();
+        for (String part : rawPath.split("/", -1)) {
+            if (!part.isEmpty()) {
+                segments.add(percentDecode(part));
+            }
+        }
+        return segments;
+    }
+
+    private Map<String, String> queryParams(String rawQuery) {
+        Map<String, String> params = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return params;
+        }
+        for (String pair : rawQuery.split("&", -1)) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            String name = eq < 0 ? pair : pair.substring(0, eq);
+            String value = eq < 0 ? "" : pair.substring(eq + 1);
+            // In a query string '+' means space (form encoding).
+            params.put(percentDecode(name.replace('+', ' ')),
+                    percentDecode(value.replace('+', ' ')));
+        }
+        return params;
+    }
+
+    private String percentDecode(String raw) {
+        if (!raw.contains("%")) {
+            return raw;
+        }
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '%') {
+                if (i + 2 >= raw.length()) {
+                    throw new HttpError(400, "truncated percent-encoding in '" + raw + "'");
+                }
+                int hi = Character.digit(raw.charAt(i + 1), 16);
+                int lo = Character.digit(raw.charAt(i + 2), 16);
+                if (hi < 0 || lo < 0) {
+                    throw new HttpError(400, "invalid percent-encoding in '" + raw + "'");
+                }
+                bytes.write(hi * 16 + lo);
+                i += 2;
+            } else {
+                byte[] encoded = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                bytes.write(encoded, 0, encoded.length);
+            }
+        }
+        return bytes.toString(StandardCharsets.UTF_8);
+    }
+
+    /** An error that maps straight onto an HTTP status code. */
+    private static final class HttpError extends RuntimeException {
+        private final int status;
+
+        HttpError(int status, String message) {
+            super(message);
+            this.status = status;
+        }
+    }
+}

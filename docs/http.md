@@ -1,0 +1,85 @@
+# HTTP serving API
+
+`FeatureStoreHttpServer` puts the store behind HTTP using only the
+JDK's built-in server (`com.sun.net.httpserver`) — no runtime
+dependencies, like the rest of the project. Every response is JSON;
+every failure is `{"error":"…"}` with a matching status code
+(400 validation, 404 unknown route/feature/view, 405 wrong method,
+413 body over 1 MiB).
+
+```java
+FeatureStore store = new FeatureStore();
+// … register features/views, ingest …
+try (FeatureStoreHttpServer http = new FeatureStoreHttpServer(store, 8080)) {
+    http.start();
+    // serve until close()
+}
+```
+
+The two-argument constructor binds **loopback**; a three-argument
+form takes an explicit `InetAddress`. There is deliberately no auth
+in this layer — put a gateway in front before exposing it beyond
+the host. The store is not thread-safe, so requests run under the
+store's monitor and queue instead of racing.
+
+## Routes
+
+| Route | What it returns |
+| --- | --- |
+| `GET /health` | `{"status":"ok","features":N,"derived_features":N,"views":N,"entities":N}` |
+| `GET /features` | every definition: name, type, default, `ttl_seconds` (null = never stale), `derived`, and `inputs` for derived features |
+| `GET /features/{name}` | one definition, or 404 |
+| `GET /views` | every published version of every view |
+| `GET /views/{name}` | the latest version |
+| `GET /views/{name}/{version}` | one exact version (`2` or `v2`); 404 lists the published versions |
+| `GET /entities/{id}/features?names=a,b&at=…` | a vector for exactly those features, in that order |
+| `GET /entities/{id}/views/{name}?version=1&at=…` | a vector in pinned view order |
+| `POST /ingest` | one JSON row → `201 {"ingested":1}` |
+| `POST /ingest/batch?format=jsonl\|csv` | a batch body → counts plus per-row errors |
+
+## Serving semantics
+
+A served vector looks like:
+
+```json
+{"entity_id":"user-42","view":"churn@v1","at":"2026-12-20T00:00:00Z",
+ "features":{"plan":"pro","is_active":true},"defaulted":[]}
+```
+
+- `features` keeps serving order (the positional contract), values
+  are natively typed, and `defaulted` names — in serving order —
+  every entry that is the declared default because the real value
+  was missing or stale. A caller can always tell real from
+  substitute.
+- `at` is an ISO-8601 instant or epoch seconds. Omit it to serve
+  "now"; give a past instant for the point-in-time read — the same
+  assembly path training rows use, so an HTTP read at a label's
+  instant is exactly what the model would have seen then.
+- `version` pins a view. Omit it and the latest is served, but the
+  response always names the version actually served (`"view"`), so
+  an unpinned consumer can see what it got. An unpublished version
+  is a 404 listing what exists — never a silent substitute.
+- An unknown entity is not an error: every feature defaults and is
+  named in `defaulted`, exactly as in the library. An unknown
+  *feature* name is a 400, as are duplicate or empty names in
+  `names`.
+
+## Ingestion semantics
+
+`POST /ingest` takes the same flat row as JSONL batch ingestion:
+
+```json
+{"entity_id":"user-42","feature":"plan","value":"pro",
+ "event_time":"2026-12-11T00:00:00Z"}
+```
+
+Values are coerced against the registered type; a derived feature
+refuses ingestion with the reason. `POST /ingest/batch` accepts a
+whole JSONL or CSV body and keeps the library's partial-failure
+semantics: good rows land, bad rows come back as
+`{"line":N,"message":"…"}` (CSV's header is line 1), and the
+response carries `total` / `ingested` / `rejected` counts. A bad
+CSV header is a file-level 400, since no row could be read safely.
+
+Runnable curl examples are in
+[examples/http.sh](../examples/http.sh).
