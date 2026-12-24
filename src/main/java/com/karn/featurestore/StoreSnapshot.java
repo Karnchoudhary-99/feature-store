@@ -1,11 +1,16 @@
 package com.karn.featurestore;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Persistence for the whole store: a snapshot is one flat JSON object
@@ -136,6 +141,241 @@ public final class StoreSnapshot {
                 Json.field("values", Integer.toString(stats.values())),
                 Json.field("entities", Integer.toString(stats.entities()))));
         return String.join("\n", lines) + "\n";
+    }
+
+    /**
+     * Restores a store from snapshot text. All-or-nothing: the new
+     * store is built on the side and only returned whole, so a corrupt
+     * snapshot never leaves a half-restored store behind. Every
+     * rejection names its 1-based line number.
+     *
+     * @param transformations the computation for each derived feature
+     *                        in the snapshot, by name — code does not
+     *                        serialize, so the caller supplies it again.
+     *                        A missing one, or one the snapshot does not
+     *                        declare (a typo, most likely), is refused.
+     */
+    public static FeatureStore restore(String snapshot, Map<String, Transformation> transformations) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        Objects.requireNonNull(transformations, "transformations");
+        FeatureStore store = new FeatureStore();
+        Set<String> seenValues = new HashSet<>();
+        Set<String> derivedInSnapshot = new TreeSet<>();
+        int phase = 0; // 0 header, 1 definitions, 2 views, 3 values, 4 end
+        boolean ended = false;
+        String[] lines = snapshot.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            int lineNo = i + 1;
+            String line = lines[i].strip();
+            if (line.isEmpty()) {
+                continue;
+            }
+            if (ended) {
+                throw corrupt(lineNo, "content after the closing 'end' line");
+            }
+            Map<String, Object> row;
+            try {
+                row = JsonLine.parseObject(line);
+            } catch (IllegalArgumentException e) {
+                throw corrupt(lineNo, e.getMessage());
+            }
+            String kind = stringField(row, "kind", lineNo);
+            try {
+                switch (kind) {
+                    case "header" -> {
+                        requirePhase(phase, 0, kind, lineNo);
+                        phase = 1;
+                        requireKeys(row, lineNo, "kind", "format", "version");
+                        String format = stringField(row, "format", lineNo);
+                        if (!FORMAT.equals(format)) {
+                            throw corrupt(lineNo, "not a " + FORMAT + " (format is '" + format + "')");
+                        }
+                        int version = intField(row, "version", lineNo);
+                        if (version != VERSION) {
+                            throw corrupt(lineNo, "unsupported snapshot version " + version
+                                    + "; this build reads version " + VERSION);
+                        }
+                    }
+                    case "feature", "derived" -> {
+                        requirePhase(phase, 1, kind, lineNo);
+                        FeatureDef def = definition(row, kind.equals("derived"), lineNo);
+                        if (kind.equals("feature")) {
+                            store.register(def);
+                        } else {
+                            Transformation transformation = transformations.get(def.name());
+                            if (transformation == null) {
+                                throw corrupt(lineNo, "derived feature '" + def.name()
+                                        + "' needs its transformation supplied by name on"
+                                        + " restore; transformations are code and are not"
+                                        + " stored in the snapshot");
+                            }
+                            derivedInSnapshot.add(def.name());
+                            store.registerDerived(new DerivedFeature(def,
+                                    nameList(row, "inputs", lineNo), transformation));
+                        }
+                    }
+                    case "view" -> {
+                        if (phase < 1 || phase > 2) {
+                            throw corrupt(lineNo, "'view' line out of order; views follow"
+                                    + " definitions and precede values");
+                        }
+                        phase = 2;
+                        requireKeys(row, lineNo,
+                                "kind", "name", "version", "features", "description");
+                        store.registerView(new FeatureView(
+                                stringField(row, "name", lineNo),
+                                intField(row, "version", lineNo),
+                                nameList(row, "features", lineNo),
+                                stringField(row, "description", lineNo)));
+                    }
+                    case "value" -> {
+                        if (phase < 1 || phase > 3) {
+                            throw corrupt(lineNo, "'value' line out of order; values follow"
+                                    + " definitions and views");
+                        }
+                        phase = 3;
+                        requireKeys(row, lineNo,
+                                "kind", "entity_id", "feature", "value", "event_time");
+                        String entityId = stringField(row, "entity_id", lineNo);
+                        String feature = stringField(row, "feature", lineNo);
+                        Instant eventTime = instantField(row, "event_time", lineNo);
+                        if (!seenValues.add(entityId + "\0" + feature + "\0" + eventTime)) {
+                            throw corrupt(lineNo, "duplicate value for entity '" + entityId
+                                    + "', feature '" + feature + "' at " + eventTime
+                                    + "; a snapshot holds one value per instant");
+                        }
+                        store.ingest(entityId, feature, row.get("value"), eventTime);
+                    }
+                    case "end" -> {
+                        if (phase < 1) {
+                            throw corrupt(lineNo, "'end' line before the header");
+                        }
+                        phase = 4;
+                        ended = true;
+                        requireKeys(row, lineNo, "kind", "features", "derived",
+                                "views", "values", "entities");
+                        SnapshotStats declared = new SnapshotStats(
+                                intField(row, "features", lineNo),
+                                intField(row, "derived", lineNo),
+                                intField(row, "views", lineNo),
+                                intField(row, "values", lineNo),
+                                intField(row, "entities", lineNo));
+                        SnapshotStats actual = stats(store);
+                        if (!declared.equals(actual)) {
+                            throw corrupt(lineNo, "closing counts " + declared
+                                    + " do not match the snapshot body " + actual
+                                    + "; the file is truncated or was edited");
+                        }
+                    }
+                    default -> throw corrupt(lineNo, "unknown line kind '" + kind + "'");
+                }
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                if (e.getMessage() != null && e.getMessage().startsWith("snapshot line ")) {
+                    throw e;
+                }
+                throw corrupt(lineNo, e.getMessage());
+            }
+        }
+        if (phase == 0) {
+            throw new IllegalArgumentException("snapshot is empty; expected a header line");
+        }
+        if (!ended) {
+            throw new IllegalArgumentException(
+                    "snapshot has no closing 'end' line; it is truncated");
+        }
+        Set<String> extra = new TreeSet<>(transformations.keySet());
+        extra.removeAll(derivedInSnapshot);
+        if (!extra.isEmpty()) {
+            throw new IllegalArgumentException("transformations supplied for " + extra
+                    + " but the snapshot declares no such derived feature");
+        }
+        return store;
+    }
+
+    /** Restores a snapshot that declares no derived features. */
+    public static FeatureStore restore(String snapshot) {
+        return restore(snapshot, Map.of());
+    }
+
+    private static FeatureDef definition(Map<String, Object> row, boolean derived, int lineNo) {
+        if (derived) {
+            requireKeys(row, lineNo, "kind", "name", "type", "default", "ttl", "inputs");
+        } else {
+            requireKeys(row, lineNo, "kind", "name", "type", "default", "ttl");
+        }
+        String name = stringField(row, "name", lineNo);
+        FeatureType type;
+        try {
+            type = FeatureType.valueOf(stringField(row, "type", lineNo));
+        } catch (IllegalArgumentException e) {
+            throw corrupt(lineNo, "feature '" + name + "' has unknown type '"
+                    + row.get("type") + "'");
+        }
+        Object ttlValue = row.get("ttl");
+        Duration ttl = null;
+        if (ttlValue != null) {
+            if (!(ttlValue instanceof String ttlText)) {
+                throw corrupt(lineNo, "feature '" + name + "': ttl must be an ISO-8601"
+                        + " duration string or null");
+            }
+            try {
+                ttl = Duration.parse(ttlText);
+            } catch (DateTimeParseException e) {
+                throw corrupt(lineNo, "feature '" + name + "': unparseable ttl '" + ttlText + "'");
+            }
+        }
+        return new FeatureDef(name, type, row.get("default"), ttl);
+    }
+
+    private static void requirePhase(int phase, int expected, String kind, int lineNo) {
+        if (phase != expected) {
+            throw corrupt(lineNo, "'" + kind + "' line out of order");
+        }
+    }
+
+    private static void requireKeys(Map<String, Object> row, int lineNo, String... keys) {
+        Set<String> expected = Set.of(keys);
+        if (!row.keySet().equals(expected)) {
+            throw corrupt(lineNo, "expected exactly the fields " + new TreeSet<>(expected)
+                    + ", got " + new TreeSet<>(row.keySet()));
+        }
+    }
+
+    private static String stringField(Map<String, Object> row, String field, int lineNo) {
+        if (row.get(field) instanceof String value) {
+            return value;
+        }
+        throw corrupt(lineNo, "field '" + field + "' must be a string, got " + row.get(field));
+    }
+
+    private static int intField(Map<String, Object> row, String field, int lineNo) {
+        if (row.get(field) instanceof Double value
+                && value == Math.rint(value) && Math.abs(value) <= Integer.MAX_VALUE) {
+            return value.intValue();
+        }
+        throw corrupt(lineNo, "field '" + field + "' must be an integer, got " + row.get(field));
+    }
+
+    private static Instant instantField(Map<String, Object> row, String field, int lineNo) {
+        String text = stringField(row, field, lineNo);
+        try {
+            return Instant.parse(text);
+        } catch (DateTimeParseException e) {
+            throw corrupt(lineNo, "field '" + field + "' is not an ISO-8601 instant: '" + text + "'");
+        }
+    }
+
+    /** A comma-joined slug list, as written for view features and derived inputs. */
+    private static List<String> nameList(Map<String, Object> row, String field, int lineNo) {
+        String text = stringField(row, field, lineNo);
+        if (text.isEmpty()) {
+            throw corrupt(lineNo, "field '" + field + "' must name at least one feature");
+        }
+        return List.of(text.split(",", -1));
+    }
+
+    private static IllegalArgumentException corrupt(int lineNo, String message) {
+        return new IllegalArgumentException("snapshot line " + lineNo + ": " + message);
     }
 
     /** TTL as an ISO-8601 duration string, or JSON null for never-stale. */
