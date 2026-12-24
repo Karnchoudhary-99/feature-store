@@ -1452,6 +1452,66 @@ public final class FeatureStore {
                 entityId, featureName, true, values.size(), List.of(featureName));
     }
 
+    /**
+     * Retention compaction: drops history older than {@code cutoff}
+     * while keeping, per (entity, feature), the newest value before
+     * the cutoff — the value the feature held at the cutoff — at its
+     * original event time. That anchor is what makes the operation
+     * safe: every point-in-time read at or after the cutoff,
+     * including TTL staleness judged from the anchor's real event
+     * time, returns exactly what it returned before compaction, and
+     * derived features over compacted inputs agree. Values at or
+     * after the cutoff are never touched, and no history is emptied:
+     * an entity whose values all predate the cutoff keeps its newest
+     * one and stays known.
+     *
+     * <p>What compaction gives up, by design: reads before the
+     * anchor no longer reconstruct the past (they return empty, so
+     * vectors default visibly), and distribution/drift windows that
+     * reach before the cutoff see fewer events. Choose a cutoff
+     * older than any training window still being rebuilt.
+     *
+     * <p>Idempotent: compacting again at the same cutoff removes
+     * nothing; a later cutoff compacts further; an earlier one
+     * cannot resurrect what is gone.
+     */
+    public CompactionResult compact(Instant cutoff) {
+        Objects.requireNonNull(cutoff, "cutoff");
+        return compactScope(null, cutoff);
+    }
+
+    private CompactionResult compactScope(String onlyFeature, Instant cutoff) {
+        int removed = 0;
+        int kept = 0;
+        int histories = 0;
+        int anchors = 0;
+        Set<String> affected = new LinkedHashSet<>();
+        for (Map.Entry<String, Map<String, NavigableMap<Instant, Object>>> entity
+                : history.entrySet()) {
+            for (Map.Entry<String, NavigableMap<Instant, Object>> feature
+                    : entity.getValue().entrySet()) {
+                if (onlyFeature != null && !onlyFeature.equals(feature.getKey())) {
+                    continue;
+                }
+                NavigableMap<Instant, Object> values = feature.getValue();
+                NavigableMap<Instant, Object> before = values.headMap(cutoff, false);
+                if (before.size() > 1) {
+                    int dropped = before.size() - 1;
+                    // Keep the newest pre-cutoff entry (the anchor);
+                    // drop everything strictly older than it.
+                    before.headMap(before.lastKey(), false).clear();
+                    removed += dropped;
+                    histories++;
+                    anchors++;
+                    affected.add(entity.getKey());
+                }
+                kept += values.size();
+            }
+        }
+        return new CompactionResult(
+                cutoff, onlyFeature, removed, kept, histories, affected.size(), anchors);
+    }
+
     private static void requireEntityId(String entityId) {
         Objects.requireNonNull(entityId, "entityId");
         if (entityId.isBlank()) {
