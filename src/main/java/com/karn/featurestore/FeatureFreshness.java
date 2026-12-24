@@ -32,11 +32,12 @@ import java.util.Objects;
  *       apart from stale/missing because the fix is code, not data.</li>
  * </ul>
  *
- * <p>For a derived feature the buckets are inherited from its inputs:
- * missing if any input is missing, else stale if any input is stale,
- * else fresh (or unavailable, above). Its {@code ttl} is reported as
- * declared but does not judge freshness — the inputs' TTLs do, as in
- * serving.
+ * <p>For a derived feature the buckets are inherited from its inputs,
+ * in that precedence: missing if any input is missing, else stale if
+ * any input is stale, else unavailable if an input (or its own
+ * transformation) is unavailable, else fresh. Its {@code ttl} is
+ * reported as declared but does not judge freshness — the inputs'
+ * TTLs do, as in serving.
  *
  * <p>Event times and ages describe the <em>effective</em> event per
  * entity: the newest value at or before the instant for a raw
