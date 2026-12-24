@@ -49,6 +49,8 @@ public final class FeatureStoreCli {
                 case "init" -> init(rest, out);
                 case "register" -> register(rest, out);
                 case "features" -> features(rest, out);
+                case "view" -> view(rest, out);
+                case "views" -> views(rest, out);
                 case "stats" -> stats(rest, out);
                 default -> throw new IllegalArgumentException(
                         "unknown command '" + command + "' (try: help)");
@@ -70,6 +72,9 @@ public final class FeatureStoreCli {
                   register   register a feature: --name --type --default
                              [--ttl-days N | --ttl-hours N | --ttl-minutes N]
                   features   list registered features as JSON
+                  view       publish a view version: --name --version
+                             --features a,b,c [--description text]
+                  views      list published view versions as JSON
                   stats      snapshot counts as JSON
                   help       this text
 
@@ -125,6 +130,74 @@ public final class FeatureStoreCli {
                 .toList();
         out.println(Json.object(Json.field("features", Json.array(rendered))));
         return 0;
+    }
+
+    private static int view(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(
+                args, Set.of("store", "name", "version", "features", "description"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        FeatureView view = new FeatureView(
+                cli.require("name"),
+                positiveInt(cli.require("version"), "version"),
+                parseNameList(cli.require("features"), "features"),
+                cli.getOrDefault("description", ""));
+        FeatureStore store = load(path);
+        store.registerView(view);
+        StoreSnapshot.save(store, path);
+        out.println(Json.object(Json.field("published", viewJson(view))));
+        return 0;
+    }
+
+    private static int views(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args, Set.of("store", "name"), Set.of());
+        FeatureStore store = load(Path.of(cli.require("store")));
+        String only = cli.get("name");
+        List<String> rendered = new java.util.ArrayList<>();
+        for (String name : store.viewNames()) {
+            if (only != null && !only.equals(name)) {
+                continue;
+            }
+            for (FeatureView view : store.views(name)) {
+                rendered.add(viewJson(view));
+            }
+        }
+        if (only != null && rendered.isEmpty()) {
+            throw new IllegalArgumentException("no view named '" + only + "' is published");
+        }
+        out.println(Json.object(Json.field("views", Json.array(rendered))));
+        return 0;
+    }
+
+    private static String viewJson(FeatureView view) {
+        return Json.object(
+                Json.field("id", Json.string(view.id())),
+                Json.field("name", Json.string(view.name())),
+                Json.field("version", Integer.toString(view.version())),
+                Json.field("features",
+                        Json.array(view.features().stream().map(Json::string).toList())),
+                Json.field("description", Json.string(view.description())));
+    }
+
+    /** Splits a comma-separated name list; empty entries are an error, not skipped. */
+    static List<String> parseNameList(String raw, String flag) {
+        List<String> names = new java.util.ArrayList<>();
+        for (String part : raw.split(",", -1)) {
+            String name = part.strip();
+            if (name.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "--" + flag + " has an empty entry in '" + raw + "'");
+            }
+            names.add(name);
+        }
+        return names;
+    }
+
+    private static int positiveInt(String raw, String flag) {
+        long value = positiveLong(raw, flag);
+        if (value > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("--" + flag + " is too large: " + raw);
+        }
+        return (int) value;
     }
 
     private static int stats(String[] args, PrintStream out) throws IOException {
