@@ -152,6 +152,30 @@ class CompactionTest {
     }
 
     @Test
+    void scopedCompactionTouchesOnlyTheNamedFeature() {
+        CompactionResult result = store.compact("txn_count_7d", day(3));
+        assertEquals("txn_count_7d", result.featureName());
+        assertEquals(1, result.valuesRemoved());
+        // Counts cover the named feature only: anchor d2 + value d4.
+        assertEquals(2, result.valuesKept());
+        // spend_7d history is intact, plan history is intact.
+        assertEquals(10.0,
+                store.asOf("user-42", "spend_7d", day(1)).orElseThrow().value());
+        assertTrue(store.asOf("user-42", "txn_count_7d", day(1)).isEmpty());
+    }
+
+    @Test
+    void scopedCompactionValidatesTheFeatureName() {
+        assertThrows(IllegalArgumentException.class,
+                () -> store.compact("nope", day(3)));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> store.compact("avg_txn_value", day(3)));
+        assertTrue(e.getMessage().contains("spend_7d"));
+        assertThrows(NullPointerException.class,
+                () -> store.compact("plan", null));
+    }
+
+    @Test
     void nullCutoffIsRejected() {
         assertThrows(NullPointerException.class, () -> store.compact(null));
     }
