@@ -56,6 +56,7 @@ public final class FeatureStoreCli {
                 case "ingest" -> ingest(rest, out);
                 case "serve" -> serve(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
+                case "freshness" -> freshness(rest, out);
                 case "stats" -> stats(rest, out);
                 default -> throw new IllegalArgumentException(
                         "unknown command '" + command + "' (try: help)");
@@ -90,6 +91,10 @@ public final class FeatureStoreCli {
                              [--format csv|jsonl] (default: from extension)
                              good rows land, rejected rows are reported
                              with line numbers; exit 1 if any row rejected
+                  freshness  per-feature fresh/stale/missing report as JSON
+                             [--at instant] [--view churn@v1 | --features a,b]
+                             [--min-fresh-rate 0.9]  exit 1 when any feature
+                             is below the threshold (cron-friendly alert)
                   stats      snapshot counts as JSON
                   help       this text
 
@@ -223,15 +228,9 @@ public final class FeatureStoreCli {
         FeatureVector vector;
         String viewId = null;
         if (viewFlag != null) {
-            java.util.regex.Matcher pin = java.util.regex.Pattern
-                    .compile("([a-z][a-z0-9_]*)@v([0-9]+)").matcher(viewFlag.strip());
-            if (!pin.matches()) {
-                throw new IllegalArgumentException(
-                        "--view must be a pin like churn@v1, got '" + viewFlag + "'");
-            }
-            int version = positiveInt(pin.group(2), "view");
-            vector = store.vector(entity, pin.group(1), version, at);
-            viewId = pin.group(1) + "@v" + version;
+            String[] pin = parsePin(viewFlag);
+            vector = store.vector(entity, pin[0], Integer.parseInt(pin[1]), at);
+            viewId = pin[0] + "@v" + pin[1];
         } else {
             vector = store.vector(entity, parseNameList(featuresFlag, "features"), at);
         }
@@ -297,6 +296,83 @@ public final class FeatureStoreCli {
                 Json.field("errors", Json.array(errors)),
                 Json.field("stats", statsJson(stats))));
         return result.allIngested() ? 0 : 1;
+    }
+
+    private static int freshness(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(
+                args, Set.of("store", "at", "view", "features", "min-fresh-rate"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        if (cli.get("view") != null && cli.get("features") != null) {
+            throw new IllegalArgumentException("give only one of --view or --features");
+        }
+        Instant at = cli.get("at") == null ? Instant.now() : parseInstant(cli.get("at"), "at");
+        Double minFreshRate = null;
+        if (cli.get("min-fresh-rate") != null) {
+            try {
+                minFreshRate = Double.parseDouble(cli.get("min-fresh-rate"));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "--min-fresh-rate needs a number between 0 and 1, got '"
+                                + cli.get("min-fresh-rate") + "'");
+            }
+            if (!(minFreshRate >= 0 && minFreshRate <= 1)) {
+                throw new IllegalArgumentException(
+                        "--min-fresh-rate must be between 0 and 1, got " + minFreshRate);
+            }
+        }
+        FeatureStore store = load(path);
+        FreshnessReport report;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            report = store.freshness(pin[0], Integer.parseInt(pin[1]), at);
+        } else if (cli.get("features") != null) {
+            report = store.freshness(parseNameList(cli.get("features"), "features"), at);
+        } else {
+            report = store.freshness(at);
+        }
+        List<String> rendered = report.features().stream()
+                .map(FeatureStoreCli::freshnessJson)
+                .toList();
+        List<String> alerts = minFreshRate == null
+                ? List.of()
+                : report.alerts(minFreshRate).stream()
+                        .map(f -> Json.string(f.featureName()))
+                        .toList();
+        out.println(Json.object(
+                Json.field("at", Json.string(at.toString())),
+                Json.field("min_fresh_rate",
+                        minFreshRate == null ? "null" : Json.value(minFreshRate)),
+                Json.field("healthy",
+                        minFreshRate == null ? "null" : Boolean.toString(alerts.isEmpty())),
+                Json.field("alerts", Json.array(alerts)),
+                Json.field("features", Json.array(rendered))));
+        return alerts.isEmpty() ? 0 : 1;
+    }
+
+    private static String freshnessJson(FeatureFreshness freshness) {
+        return Json.object(
+                Json.field("name", Json.string(freshness.featureName())),
+                Json.field("status", Json.string(
+                        freshness.status().name().toLowerCase(java.util.Locale.ROOT))),
+                Json.field("entities", Integer.toString(freshness.entities())),
+                Json.field("fresh", Integer.toString(freshness.fresh())),
+                Json.field("stale", Integer.toString(freshness.stale())),
+                Json.field("missing", Integer.toString(freshness.missing())),
+                Json.field("unavailable", Integer.toString(freshness.unavailable())),
+                Json.field("fresh_rate", Json.value(freshness.freshRate())),
+                Json.field("newest_event_time", freshness.newestEventTime() == null
+                        ? "null" : Json.string(freshness.newestEventTime().toString())));
+    }
+
+    /** Parses a view pin like {@code churn@v1} into {name, version}. */
+    static String[] parsePin(String raw) {
+        java.util.regex.Matcher pin = java.util.regex.Pattern
+                .compile("([a-z][a-z0-9_]*)@v([0-9]+)").matcher(raw.strip());
+        if (!pin.matches()) {
+            throw new IllegalArgumentException(
+                    "--view must be a pin like churn@v1, got '" + raw + "'");
+        }
+        return new String[] {pin.group(1), Integer.toString(positiveInt(pin.group(2), "view"))};
     }
 
     /**
