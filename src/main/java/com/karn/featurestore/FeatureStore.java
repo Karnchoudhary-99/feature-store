@@ -1480,6 +1480,28 @@ public final class FeatureStore {
         return compactScope(null, cutoff);
     }
 
+    /**
+     * Retention compaction for one feature only — a short-retention
+     * signal (say, raw location pings) compacted hard while the rest
+     * of the store keeps its full history. Same anchor rule as
+     * {@link #compact(Instant)}; counts cover only the named feature.
+     *
+     * <p>A derived feature stores nothing, so compacting it directly
+     * is refused with its inputs named: compact the inputs and the
+     * derived reads at or after the cutoff still agree.
+     */
+    public CompactionResult compact(String featureName, Instant cutoff) {
+        Objects.requireNonNull(cutoff, "cutoff");
+        requireDefinition(featureName);
+        DerivedFeature feature = derived.get(featureName);
+        if (feature != null) {
+            throw new IllegalArgumentException(
+                    "feature '" + featureName + "' is derived from " + feature.inputs()
+                            + " and stores no values; compact its inputs instead");
+        }
+        return compactScope(featureName, cutoff);
+    }
+
     private CompactionResult compactScope(String onlyFeature, Instant cutoff) {
         int removed = 0;
         int kept = 0;
