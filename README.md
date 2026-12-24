@@ -46,18 +46,23 @@ future one).
       ad-hoc vector serving (point-in-time via `at`, defaulted
       entries named), single-row and batch (JSONL/CSV) ingestion
       with per-row errors, one JSON error shape throughout
-- [ ] Persistence: snapshot save/load of the whole store
+- [x] Persistence: snapshot save/load of the whole store as
+      deterministic JSON lines (definitions, derived definitions,
+      view versions, full history), strict all-or-nothing restore
+      with line-numbered rejections and closing-count verification,
+      atomic file save; derived transformations are re-supplied by
+      name on restore because code does not serialize
 - [ ] Freshness monitoring: per-feature staleness/coverage report
 
 ## Quick start
 
 ```bash
-gradle test   # 86 tests: registry, TTL, point-in-time, vectors, views, batch,
-              # training sets, derived, HTTP discovery/serving/ingestion
+gradle test   # 105 tests: registry, TTL, point-in-time, vectors, views, batch,
+              # training sets, derived, HTTP, snapshot round-trip/restore/file
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
-              # derived avg_txn_value fresh vs stale-defaulted, then the
-              # same store over HTTP (health, pinned vector, ingest)
+              # derived avg_txn_value fresh vs stale-defaulted, the same
+              # store over HTTP, then snapshot capture + restore
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
@@ -67,7 +72,10 @@ partial-failure semantics are in [docs/batch.md](docs/batch.md), with
 sample files in [examples/](examples/); the training-set leakage rule
 and export formats are in [docs/training-set.md](docs/training-set.md);
 derived-feature rules are in
-[docs/transformations.md](docs/transformations.md); the HTTP routes
+[docs/transformations.md](docs/transformations.md); the snapshot
+format and restore rules are in
+[docs/persistence.md](docs/persistence.md), with a checked-in example
+in [examples/snapshot.jsonl](examples/snapshot.jsonl); the HTTP routes
 and serving/ingestion semantics are in [docs/http.md](docs/http.md),
 with curl examples in [examples/http.sh](examples/http.sh).
 
@@ -93,6 +101,10 @@ with curl examples in [examples/http.sh](examples/http.sh).
 - Missing or stale is a first-class answer, not an exception:
   vector assembly substitutes the feature's declared default and
   reports which entries were defaulted.
+- A snapshot restores whole or not at all: closing counts are
+  verified, every rejection names its line, and a derived feature's
+  transformation — code, not data — is re-supplied by name rather
+  than invented or silently dropped.
 - The HTTP layer adds no second semantics: a served vector is the
   library vector with its defaulted names attached, batch ingestion
   keeps its per-row errors, and an unpublished view version is a

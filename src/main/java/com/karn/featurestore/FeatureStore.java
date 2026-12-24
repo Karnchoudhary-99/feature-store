@@ -118,6 +118,16 @@ public final class FeatureStore {
         return Collections.unmodifiableSet(new LinkedHashSet<>(history.keySet()));
     }
 
+    /**
+     * The raw histories, for {@link StoreSnapshot} only: entity id to
+     * feature name to event time to value. The outer map is
+     * unmodifiable; the inner maps are the store's own and must be
+     * treated as read-only by the caller.
+     */
+    Map<String, Map<String, NavigableMap<Instant, Object>>> historyByEntity() {
+        return Collections.unmodifiableMap(history);
+    }
+
 
     // ---------------------------------------------------------------- views
 

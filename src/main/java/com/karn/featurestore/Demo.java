@@ -7,6 +7,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Runnable demo: one user, three features, and the two questions a
@@ -142,6 +143,23 @@ public final class Demo {
             System.out.println("HTTP demo skipped (loopback unavailable here): "
                     + e.getMessage());
         }
+
+        // Persistence: snapshot the whole store to JSON lines and
+        // restore it. Derived transformations are code, so they are
+        // supplied again by name; everything else — definitions,
+        // views, full history — comes back from the snapshot, and the
+        // restored store serves the identical pinned vector.
+        String snapshot = StoreSnapshot.capture(store);
+        FeatureStore restored = StoreSnapshot.restore(snapshot, Map.of(
+                "avg_txn_value", Transformations.ratio("spend_7d", "txn_count_7d"),
+                "is_high_value", Transformations.isAtLeast("avg_txn_value", 50)));
+        SnapshotStats stats = StoreSnapshot.stats(restored);
+        System.out.println("Snapshot: " + stats.features() + " features, "
+                + stats.derived() + " derived, " + stats.views() + " view versions, "
+                + stats.values() + " values, " + stats.entities() + " entities");
+        System.out.println("Restored churn@v1 vector on 2026-12-20 matches original: "
+                + restored.vector("user-42", "churn", 1, dec20).values()
+                        .equals(pinned.values()));
     }
 
     private static String get(HttpClient client, String url) throws Exception {
