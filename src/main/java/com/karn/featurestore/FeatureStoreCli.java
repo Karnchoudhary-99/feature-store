@@ -5,6 +5,8 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Set;
 
@@ -51,6 +53,7 @@ public final class FeatureStoreCli {
                 case "features" -> features(rest, out);
                 case "view" -> view(rest, out);
                 case "views" -> views(rest, out);
+                case "ingest" -> ingest(rest, out);
                 case "stats" -> stats(rest, out);
                 default -> throw new IllegalArgumentException(
                         "unknown command '" + command + "' (try: help)");
@@ -75,6 +78,9 @@ public final class FeatureStoreCli {
                   view       publish a view version: --name --version
                              --features a,b,c [--description text]
                   views      list published view versions as JSON
+                  ingest     record one value: --entity --feature --value --at
+                             (--at is an ISO-8601 instant or epoch seconds;
+                             it is required, never silently "now")
                   stats      snapshot counts as JSON
                   help       this text
 
@@ -166,6 +172,49 @@ public final class FeatureStoreCli {
         }
         out.println(Json.object(Json.field("views", Json.array(rendered))));
         return 0;
+    }
+
+    private static int ingest(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(
+                args, Set.of("store", "entity", "feature", "value", "at"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        String entity = cli.require("entity");
+        String feature = cli.require("feature");
+        Instant at = parseInstant(cli.require("at"), "at");
+        FeatureStore store = load(path);
+        FeatureDef def = store.definition(feature).orElseThrow(() ->
+                new IllegalArgumentException("unknown feature '" + feature
+                        + "' (registered: " + store.featureNames() + ")"));
+        Object value = parseValue(def.type(), cli.require("value"), feature);
+        store.ingest(entity, feature, value, at);
+        SnapshotStats stats = StoreSnapshot.save(store, path);
+        out.println(Json.object(
+                Json.field("ingested", Json.object(
+                        Json.field("entity_id", Json.string(entity)),
+                        Json.field("feature", Json.string(feature)),
+                        Json.field("value", Json.value(def.type().normalize(feature, value))),
+                        Json.field("event_time", Json.string(at.toString())))),
+                Json.field("stats", statsJson(stats))));
+        return 0;
+    }
+
+    /**
+     * An ISO-8601 instant or epoch seconds — the same two spellings
+     * batch ingestion accepts for {@code event_time}.
+     */
+    static Instant parseInstant(String raw, String flag) {
+        String text = raw.strip();
+        try {
+            return Instant.parse(text);
+        } catch (DateTimeParseException notIso) {
+            try {
+                return Instant.ofEpochSecond(Long.parseLong(text));
+            } catch (NumberFormatException notEpoch) {
+                throw new IllegalArgumentException(
+                        "--" + flag + " must be an ISO-8601 instant or epoch seconds, got '"
+                                + raw + "'");
+            }
+        }
     }
 
     private static String viewJson(FeatureView view) {
