@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Snapshot CLI end to end, against a throwaway store.
+# Build once, then every command is a plain java invocation:
+#   gradle classes && bash examples/cli.sh
+# (or one command at a time: gradle cli --args="help")
+set -euo pipefail
+cd "$(dirname "$0")/.."
+CP="${CP:-build/classes/java/main}"
+STORE="$(mktemp -d)/store.jsonl"
+cli() { java -cp "$CP" com.karn.featurestore.FeatureStoreCli "$@"; }
+
+cli init --store "$STORE"
+cli register --store "$STORE" --name plan --type categorical --default free
+cli register --store "$STORE" --name txn_count_7d --type numeric --default 0 --ttl-days 7
+cli view --store "$STORE" --name churn --version 1 \
+  --features plan,txn_count_7d \
+  --description "features the churn model was trained on"
+
+cli ingest --store "$STORE" --entity user-42 --feature plan --value pro \
+  --at 2026-12-11T00:00:00Z
+cli ingest --store "$STORE" --entity user-42 --feature txn_count_7d --value 12 \
+  --at 2026-12-03T00:00:00Z
+
+# Serve the pinned view on Dec 12: txn_count_7d is 9 days old, past
+# its 7-day TTL, so it comes back defaulted — and named as such.
+cli serve --store "$STORE" --entity user-42 --view churn@v1 \
+  --at 2026-12-12T00:00:00Z
+
+# The same vector point-in-time on Dec 5 (what a training row saw):
+# plan was not pro yet, the txn count was fresh.
+cli serve --store "$STORE" --entity user-42 --view churn@v1 \
+  --at 2026-12-05T00:00:00Z
+
+# Batch ingest: one bad row is reported by line, the good row lands,
+# and the exit code is 1 so a script notices.
+BATCH="$(mktemp --suffix=.csv)"
+cat > "$BATCH" <<'CSV'
+entity_id,feature,value,event_time
+user-7,plan,team,2026-12-11T00:00:00Z
+user-7,txn_count_7d,many,2026-12-11T00:00:00Z
+CSV
+cli ingest-batch --store "$STORE" --file "$BATCH" || echo "(exit $? — rejected rows reported above)"
+
+# Freshness with a cron-style alert threshold: txn_count_7d is below
+# 90% fresh, so this exits 1 and names it in "alerts".
+cli freshness --store "$STORE" --at 2026-12-12T00:00:00Z --min-fresh-rate 0.9 \
+  || echo "(exit $? — freshness alert)"
+
+cli stats --store "$STORE"

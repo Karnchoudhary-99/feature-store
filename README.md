@@ -66,17 +66,27 @@ future one).
       shift for numeric, total variation and category movement for
       categorical/boolean; an empty window is insufficient data,
       never "stable", over the library and HTTP
-- [ ] CLI over a snapshot file: register, ingest, serve and report
-      freshness from the shell, so the store is usable without
-      writing Java
+- [x] CLI over a snapshot file: init, register, publish views,
+      ingest (single + CSV/JSONL batch), serve pinned/ad-hoc vectors
+      point-in-time and report freshness from the shell, JSON out,
+      exit 1 for batch rejects and freshness alerts, so the store is
+      usable without writing Java
+- [ ] Data lifecycle: entity erasure (right to be forgotten) and
+      retention compaction — drop history older than a cutoff while
+      keeping the value each feature held at the cutoff, so
+      point-in-time reads after it stay correct
+- [ ] Training-set export and drift report from the CLI, completing
+      the shell surface the library and HTTP layers already expose
 
 ## Quick start
 
 ```bash
-gradle test   # 152 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 197 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
-              # derived sampling, drift PSI/KS/TVD and HTTP distribution/drift
+              # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
+              # CLI args/init/register/view/ingest/serve/batch/freshness/errors
+gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
@@ -100,7 +110,9 @@ format and restore rules are in
 [docs/persistence.md](docs/persistence.md), with a checked-in example
 in [examples/snapshot.jsonl](examples/snapshot.jsonl); the HTTP routes
 and serving/ingestion semantics are in [docs/http.md](docs/http.md),
-with curl examples in [examples/http.sh](examples/http.sh).
+with curl examples in [examples/http.sh](examples/http.sh); the
+snapshot CLI commands and exit codes are in [docs/cli.md](docs/cli.md),
+with a runnable walkthrough in [examples/cli.sh](examples/cli.sh).
 
 ## Design notes
 
@@ -137,6 +149,11 @@ with curl examples in [examples/http.sh](examples/http.sh).
   either side is insufficient data and alerts, because a dead
   pipeline hiding behind a green dashboard is exactly the failure
   monitoring exists to catch.
+- The CLI is a shell over the snapshot, not a second store: every
+  command loads, applies through the library and saves atomically,
+  batch rejects and freshness alerts exit 1 for cron, and a snapshot
+  with derived features refuses to open there — transformations are
+  code, and the error says so instead of dropping them.
 - The HTTP layer adds no second semantics: a served vector is the
   library vector with its defaulted names attached, batch ingestion
   keeps its per-row errors, and an unpublished view version is a

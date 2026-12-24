@@ -26,6 +26,16 @@ tasks.named('test') {
     useJUnitPlatform()
 }
 
+// The snapshot CLI, e.g.:
+//   gradle cli --args="init --store store.jsonl"
+//   gradle cli --args="serve --store store.jsonl --entity user-42 --view churn@v1"
+tasks.register('cli', JavaExec) {
+    group = 'application'
+    description = 'Runs the feature-store snapshot CLI (pass flags via --args).'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.karn.featurestore.FeatureStoreCli'
+}
+
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
 }
