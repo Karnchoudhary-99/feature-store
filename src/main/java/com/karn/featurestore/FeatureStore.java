@@ -1381,6 +1381,47 @@ public final class FeatureStore {
         return new TrainingSet(viewId, featureNames, rows);
     }
 
+    // --------------------------------------------------------- data lifecycle
+
+    /**
+     * Erases every stored value for {@code entityId} — the
+     * right-to-be-forgotten path. The entity leaves
+     * {@link #entityIds()}, serving falls back to declared defaults
+     * (named as defaulted, exactly like an entity never seen),
+     * derived features over its inputs become unavailable, and a
+     * snapshot taken afterwards carries no trace of it. Definitions
+     * and views are untouched: they describe features, not people.
+     *
+     * <p>Idempotent: erasing an unknown or already-erased entity
+     * succeeds with {@code existed=false}, so a retried erasure
+     * request never fails. Values ingested after an erasure start a
+     * fresh history — erasure removes the past, it does not ban the
+     * entity id.
+     */
+    public ErasureResult eraseEntity(String entityId) {
+        requireEntityId(entityId);
+        Map<String, NavigableMap<Instant, Object>> byFeature = history.remove(entityId);
+        if (byFeature == null) {
+            return new ErasureResult(entityId, null, false, 0, List.of());
+        }
+        int removed = 0;
+        for (NavigableMap<Instant, Object> values : byFeature.values()) {
+            removed += values.size();
+        }
+        // Registration order, so the report reads like the registry.
+        List<String> affected = featureNames().stream()
+                .filter(byFeature::containsKey)
+                .toList();
+        return new ErasureResult(entityId, null, true, removed, affected);
+    }
+
+    private static void requireEntityId(String entityId) {
+        Objects.requireNonNull(entityId, "entityId");
+        if (entityId.isBlank()) {
+            throw new IllegalArgumentException("entityId must not be blank");
+        }
+    }
+
     // -------------------------------------------------------------- helpers
 
     private FeatureDef requireDefinition(String featureName) {
