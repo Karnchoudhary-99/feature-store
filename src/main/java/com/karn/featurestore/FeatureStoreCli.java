@@ -1,0 +1,263 @@
+package com.karn.featurestore;
+
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Command-line front end over a snapshot file, so the store is usable
+ * from the shell without writing Java. Every command names the store
+ * explicitly ({@code --store <path>}); mutating commands load the
+ * snapshot, apply the change through the same library calls an
+ * embedding program would make, and save it back atomically — the CLI
+ * adds no second semantics, exactly like the HTTP layer.
+ *
+ * <p>Output is one JSON object per command on stdout, so commands
+ * compose with {@code jq} and cron. Errors go to stderr as
+ * {@code error: ...}. Exit codes: {@code 0} success, {@code 1} an
+ * operational signal a script should notice (batch rows rejected,
+ * freshness below threshold), {@code 2} usage, domain or I/O errors.
+ *
+ * <p>A snapshot declaring derived features cannot be opened here:
+ * transformations are code and do not serialize, so restoring one
+ * needs them supplied by name from Java. The load error says so
+ * instead of silently dropping the derived definitions.
+ */
+public final class FeatureStoreCli {
+
+    private FeatureStoreCli() {
+    }
+
+    public static void main(String[] args) {
+        System.exit(run(args, System.out, System.err));
+    }
+
+    /** Runs one command; returns the process exit code. */
+    public static int run(String[] args, PrintStream out, PrintStream err) {
+        try {
+            if (args.length == 0 || args[0].equals("help") || args[0].equals("--help")) {
+                out.print(usage());
+                return args.length == 0 ? 2 : 0;
+            }
+            String command = args[0];
+            String[] rest = java.util.Arrays.copyOfRange(args, 1, args.length);
+            return switch (command) {
+                case "init" -> init(rest, out);
+                case "register" -> register(rest, out);
+                case "features" -> features(rest, out);
+                case "stats" -> stats(rest, out);
+                default -> throw new IllegalArgumentException(
+                        "unknown command '" + command + "' (try: help)");
+            };
+        } catch (IllegalArgumentException | IllegalStateException | IOException e) {
+            err.println("error: " + e.getMessage());
+            return 2;
+        }
+    }
+
+    private static String usage() {
+        return """
+                feature-store — ML feature store over a snapshot file
+
+                usage: feature-store <command> --store <path> [flags]
+
+                commands:
+                  init       create an empty store snapshot (--force overwrites)
+                  register   register a feature: --name --type --default
+                             [--ttl-days N | --ttl-hours N | --ttl-minutes N]
+                  features   list registered features as JSON
+                  stats      snapshot counts as JSON
+                  help       this text
+
+                types: numeric | categorical | boolean
+                exit codes: 0 ok, 1 operational signal, 2 usage/domain/IO error
+                """;
+    }
+
+    // ------------------------------------------------------------- commands
+
+    private static int init(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args, Set.of("store"), Set.of("force"));
+        Path path = Path.of(cli.require("store"));
+        if (Files.exists(path) && !cli.has("force")) {
+            throw new IllegalArgumentException(
+                    "store file " + path + " already exists (use --force to overwrite it)");
+        }
+        SnapshotStats stats = StoreSnapshot.save(new FeatureStore(), path);
+        out.println(Json.object(
+                Json.field("store", Json.string(path.toString())),
+                Json.field("created", "true"),
+                Json.field("stats", statsJson(stats))));
+        return 0;
+    }
+
+    private static int register(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(
+                args,
+                Set.of("store", "name", "type", "default",
+                        "ttl-days", "ttl-hours", "ttl-minutes"),
+                Set.of());
+        Path path = Path.of(cli.require("store"));
+        String name = cli.require("name");
+        FeatureType type = parseType(cli.require("type"));
+        Object defaultValue = parseValue(type, cli.require("default"), name);
+        Duration ttl = parseTtl(cli);
+        FeatureStore store = load(path);
+        store.register(new FeatureDef(name, type, defaultValue, ttl));
+        StoreSnapshot.save(store, path);
+        out.println(Json.object(
+                Json.field("registered", Json.string(name)),
+                Json.field("type", Json.string(type.name().toLowerCase(java.util.Locale.ROOT))),
+                Json.field("default", Json.value(defaultValue)),
+                Json.field("ttl", ttl == null ? "null" : Json.string(ttl.toString()))));
+        return 0;
+    }
+
+    private static int features(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args, Set.of("store"), Set.of());
+        FeatureStore store = load(Path.of(cli.require("store")));
+        List<String> rendered = store.featureNames().stream()
+                .map(name -> featureJson(store, name))
+                .toList();
+        out.println(Json.object(Json.field("features", Json.array(rendered))));
+        return 0;
+    }
+
+    private static int stats(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args, Set.of("store"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        FeatureStore store = load(path);
+        out.println(Json.object(
+                Json.field("store", Json.string(path.toString())),
+                Json.field("stats", statsJson(StoreSnapshot.stats(store)))));
+        return 0;
+    }
+
+    // ------------------------------------------------------------- helpers
+
+    private static String featureJson(FeatureStore store, String name) {
+        FeatureDef def = store.definition(name).orElseThrow();
+        boolean derived = store.isDerived(name);
+        String inputs = derived
+                ? Json.array(store.derivedFeature(name).orElseThrow().inputs().stream()
+                        .map(Json::string).toList())
+                : "[]";
+        return Json.object(
+                Json.field("name", Json.string(def.name())),
+                Json.field("type", Json.string(def.type().name().toLowerCase(java.util.Locale.ROOT))),
+                Json.field("default", Json.value(def.defaultValue())),
+                Json.field("ttl", def.ttl() == null ? "null" : Json.string(def.ttl().toString())),
+                Json.field("derived", Boolean.toString(derived)),
+                Json.field("inputs", inputs));
+    }
+
+    private static String statsJson(SnapshotStats stats) {
+        return Json.object(
+                Json.field("features", Integer.toString(stats.features())),
+                Json.field("derived", Integer.toString(stats.derived())),
+                Json.field("views", Integer.toString(stats.views())),
+                Json.field("values", Integer.toString(stats.values())),
+                Json.field("entities", Integer.toString(stats.entities())));
+    }
+
+    /**
+     * Loads an existing store. A missing file is an error, not an
+     * empty store: silently creating one would turn a typo'd path
+     * into a fresh store that swallows ingests.
+     */
+    private static FeatureStore load(Path path) throws IOException {
+        if (!Files.exists(path)) {
+            throw new IllegalArgumentException(
+                    "store file " + path + " does not exist (run init first)");
+        }
+        try {
+            return StoreSnapshot.load(path);
+        } catch (IllegalArgumentException e) {
+            if (e.getMessage() != null && e.getMessage().contains("transformation")) {
+                throw new IllegalArgumentException(e.getMessage()
+                        + "; the CLI cannot supply transformations, so snapshots with"
+                        + " derived features must be opened from Java");
+            }
+            throw e;
+        }
+    }
+
+    private static FeatureType parseType(String raw) {
+        return switch (raw.toLowerCase(java.util.Locale.ROOT)) {
+            case "numeric" -> FeatureType.NUMERIC;
+            case "categorical" -> FeatureType.CATEGORICAL;
+            case "boolean" -> FeatureType.BOOLEAN;
+            default -> throw new IllegalArgumentException(
+                    "unknown type '" + raw + "' (expected numeric, categorical or boolean)");
+        };
+    }
+
+    /**
+     * Reads a shell string against a feature type, the same coercion
+     * batch ingestion applies: numbers for numeric, {@code true}/
+     * {@code false} only for boolean, raw text for categorical.
+     */
+    static Object parseValue(FeatureType type, String raw, String featureName) {
+        return switch (type) {
+            case NUMERIC -> {
+                try {
+                    yield Double.parseDouble(raw);
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException(
+                            "feature '" + featureName + "' is numeric and needs a number, got '"
+                                    + raw + "'");
+                }
+            }
+            case BOOLEAN -> {
+                if (raw.equals("true")) {
+                    yield Boolean.TRUE;
+                }
+                if (raw.equals("false")) {
+                    yield Boolean.FALSE;
+                }
+                throw new IllegalArgumentException(
+                        "feature '" + featureName + "' is boolean and needs true or false, got '"
+                                + raw + "'");
+            }
+            case CATEGORICAL -> raw;
+        };
+    }
+
+    private static Duration parseTtl(CliArgs cli) {
+        String days = cli.get("ttl-days");
+        String hours = cli.get("ttl-hours");
+        String minutes = cli.get("ttl-minutes");
+        int given = (days != null ? 1 : 0) + (hours != null ? 1 : 0) + (minutes != null ? 1 : 0);
+        if (given == 0) {
+            return null;
+        }
+        if (given > 1) {
+            throw new IllegalArgumentException(
+                    "give only one of --ttl-days, --ttl-hours, --ttl-minutes");
+        }
+        if (days != null) {
+            return Duration.ofDays(positiveLong(days, "ttl-days"));
+        }
+        if (hours != null) {
+            return Duration.ofHours(positiveLong(hours, "ttl-hours"));
+        }
+        return Duration.ofMinutes(positiveLong(minutes, "ttl-minutes"));
+    }
+
+    private static long positiveLong(String raw, String flag) {
+        long value;
+        try {
+            value = Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("--" + flag + " needs a whole number, got '" + raw + "'");
+        }
+        if (value <= 0) {
+            throw new IllegalArgumentException("--" + flag + " must be positive, got " + value);
+        }
+        return value;
+    }
+}
