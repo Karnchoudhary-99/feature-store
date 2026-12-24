@@ -30,6 +30,8 @@ All commands take `--store <path>` (flags accept `--name value` and
 | `ingest-batch` | `--file path [--format csv\|jsonl]` | Ingest a batch file (format from the extension when omitted). Good rows land and are saved even when neighbours are bad; rejected rows come back with line numbers. |
 | `serve` | `--entity (--features a,b,c \| --view churn@v1) [--at instant]` | Serve a vector. `--at` reads point-in-time (a training row, reproducible from the shell); default is now. Defaulted entries — missing or stale — are named in `defaulted`, never hidden. An unknown entity defaults visibly; an unpublished pin is an error. |
 | `freshness` | `[--at instant] [--view churn@v1 \| --features a,b] [--min-fresh-rate 0.9]` | Per-feature fresh/stale/missing/unavailable buckets and fresh rate. With `--min-fresh-rate`, features below the threshold are listed in `alerts`. |
+| `erase` | `--entity id [--feature name]` | Erase an entity's values (right to be forgotten), or one feature's history for it. Idempotent: an unknown entity reports `existed:false` and still exits 0. See [lifecycle.md](lifecycle.md). |
+| `compact` | `--before instant [--feature name]` | Retention compaction: drop history older than the cutoff, keeping the value held at the cutoff. `--before` is required, never silently "now". See [lifecycle.md](lifecycle.md). |
 | `stats` | | Snapshot counts: features, derived, views, values, entities. |
 
 ## Exit codes
@@ -66,4 +68,5 @@ serve raw features from the shell; keep derived definitions in code.
 [examples/cli.sh](../examples/cli.sh) runs the whole flow against a
 throwaway store: init, register, publish `churn@v1`, ingest, serve
 the pinned view (one entry stale and named as defaulted), batch
-ingest with a reported bad row, and a freshness alert.
+ingest with a reported bad row, a freshness alert, retention
+compaction keeping the cutoff anchor, and an idempotent erasure.
