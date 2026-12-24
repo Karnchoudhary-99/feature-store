@@ -188,6 +188,23 @@ public final class Demo {
         System.out.println("Drift alerts at PSI >= " + FeatureDrift.MODERATE_PSI + ": "
                 + drift.alerts(FeatureDrift.MODERATE_PSI).stream()
                         .map(FeatureDrift::featureName).toList());
+
+        // Data lifecycle: retention compaction drops history older
+        // than Dec 12 but keeps the value each feature held then
+        // (user-42's free plan drops behind the pro anchor), so reads
+        // at/after Dec 12 are unchanged; then user-43 asks to be
+        // forgotten and every trace goes — serving them afterwards
+        // defaults visibly, and repeating the erasure is a no-op
+        // that reports existed=false instead of failing.
+        CompactionResult compaction = store.compact(dec1.plus(Duration.ofDays(11)));
+        System.out.println("Retention compaction: " + compaction.summary());
+        System.out.println("user-42 plan as of Dec 20 after compaction: "
+                + store.asOf("user-42", "plan", dec20).map(FeatureValue::value)
+                        .orElse("(default)"));
+        System.out.println("Erasure: " + store.eraseEntity("user-43").summary());
+        System.out.println("Entities now: " + store.entityIds()
+                + "; erasing user-43 again: "
+                + store.eraseEntity("user-43").summary());
     }
 
     private static String get(HttpClient client, String url) throws Exception {
