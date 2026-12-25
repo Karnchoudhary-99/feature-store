@@ -200,6 +200,108 @@ public final class FeatureStore {
                                 : "; no view named '" + viewName + "' is published")));
     }
 
+    // -------------------------------------------------------------- lineage
+
+    /**
+     * The lineage of one feature: what it reads (directly,
+     * transitively, and the raw pipelines underneath), what reads
+     * it, and which published view versions a change to it would
+     * affect. This is the question to ask before retiring or
+     * redefining a feature — a raw feature nobody names in a view
+     * can still be load-bearing through a derived feature a model
+     * pins. Unknown names are an error, never an empty lineage
+     * that reads as "nothing depends on it".
+     */
+    public FeatureLineage lineage(String featureName) {
+        requireDefinition(featureName);
+
+        DerivedFeature self = derived.get(featureName);
+        List<String> directInputs = self == null ? List.of() : self.inputs();
+        Set<String> inputClosure = new LinkedHashSet<>();
+        collectInputs(featureName, inputClosure);
+        // Registration order is topological (inputs register before
+        // the derived features reading them), so the closure comes
+        // out dependencies-first without a separate sort.
+        List<String> transitiveInputs = definitions.keySet().stream()
+                .filter(inputClosure::contains).toList();
+        List<String> rawInputs = transitiveInputs.stream()
+                .filter(name -> !derived.containsKey(name)).toList();
+
+        List<String> directDependents = derived.values().stream()
+                .filter(candidate -> candidate.inputs().contains(featureName))
+                .map(DerivedFeature::name).toList();
+        Set<String> dependentClosure = new LinkedHashSet<>();
+        collectDependents(featureName, dependentClosure);
+        List<String> transitiveDependents = definitions.keySet().stream()
+                .filter(dependentClosure::contains).toList();
+
+        Set<String> affected = new LinkedHashSet<>(transitiveDependents);
+        affected.add(featureName);
+        List<FeatureLineage.ViewUse> directViews = new ArrayList<>();
+        List<FeatureLineage.ViewUse> affectedViews = new ArrayList<>();
+        for (Map.Entry<String, NavigableMap<Integer, FeatureView>> entry
+                : views.entrySet()) {
+            for (FeatureView view : entry.getValue().values()) {
+                if (view.contains(featureName)) {
+                    directViews.add(new FeatureLineage.ViewUse(
+                            view.name(), view.version(), List.of(featureName)));
+                }
+                List<String> via = view.features().stream()
+                        .filter(affected::contains).toList();
+                if (!via.isEmpty()) {
+                    affectedViews.add(new FeatureLineage.ViewUse(
+                            view.name(), view.version(), via));
+                }
+            }
+        }
+
+        return new FeatureLineage(
+                featureName,
+                self != null,
+                directInputs,
+                transitiveInputs,
+                rawInputs,
+                directDependents,
+                transitiveDependents,
+                depthOf(featureName, new LinkedHashMap<>()),
+                directViews,
+                affectedViews);
+    }
+
+    private void collectInputs(String featureName, Set<String> into) {
+        DerivedFeature feature = derived.get(featureName);
+        if (feature == null) {
+            return;
+        }
+        for (String input : feature.inputs()) {
+            if (into.add(input)) {
+                collectInputs(input, into);
+            }
+        }
+    }
+
+    private void collectDependents(String featureName, Set<String> into) {
+        for (DerivedFeature candidate : derived.values()) {
+            if (candidate.inputs().contains(featureName)
+                    && into.add(candidate.name())) {
+                collectDependents(candidate.name(), into);
+            }
+        }
+    }
+
+    private int depthOf(String featureName, Map<String, Integer> memo) {
+        Integer known = memo.get(featureName);
+        if (known != null) {
+            return known;
+        }
+        DerivedFeature feature = derived.get(featureName);
+        int depth = feature == null ? 0
+                : 1 + feature.inputs().stream()
+                        .mapToInt(input -> depthOf(input, memo)).max().orElse(0);
+        memo.put(featureName, depth);
+        return depth;
+    }
+
     // ------------------------------------------------------------ ingestion
 
     /**
