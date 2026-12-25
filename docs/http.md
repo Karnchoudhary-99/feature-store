@@ -27,7 +27,7 @@ store's monitor and queue instead of racing.
 | Route | What it returns |
 | --- | --- |
 | `GET /health` | `{"status":"ok","features":N,"derived_features":N,"views":N,"entities":N}` |
-| `GET /features` | every definition: name, type, default, `ttl_seconds` (null = never stale), `derived`, and `inputs` for derived features |
+| `GET /features` | every definition: name, type, default, `ttl_seconds` (null = never stale), `derived`, `inputs` for derived features, `constraints`, and `deprecated` with the `deprecation` object (reason, replacement, `deprecated_at`; null when active — see [deprecation.md](deprecation.md)) |
 | `GET /features/{name}` | one definition, or 404 |
 | `GET /features/{name}/lineage` | upstream inputs (direct/transitive/raw, depth), downstream dependents, and direct/affected view versions with `via_features`, or 404 (see [lineage.md](lineage.md)) |
 | `GET /views` | every published version of every view |
