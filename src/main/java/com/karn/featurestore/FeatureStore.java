@@ -91,6 +91,13 @@ public final class FeatureStore {
                         "derived feature '" + feature.name() + "' reads unknown input '"
                                 + input + "'; register the input first");
             }
+            FeatureDeprecation deprecation = deprecations.get(input);
+            if (deprecation != null) {
+                throw new IllegalArgumentException(
+                        "derived feature '" + feature.name() + "' reads deprecated input '"
+                                + input + "' (" + deprecation.summary()
+                                + "); build on the replacement instead");
+            }
         }
         if (definitions.putIfAbsent(feature.name(), feature.definition()) != null) {
             throw new IllegalStateException(
@@ -235,6 +242,16 @@ public final class FeatureStore {
                 throw new IllegalArgumentException(
                         "view " + view.id() + " names unknown feature '" + featureName
                                 + "'; register the feature first");
+            }
+            FeatureDeprecation deprecation = deprecations.get(featureName);
+            if (deprecation != null) {
+                // Already-published versions naming it keep serving
+                // their pinned models; a new version is new
+                // dependence, and that is what retirement stops.
+                throw new IllegalArgumentException(
+                        "view " + view.id() + " names deprecated feature '" + featureName
+                                + "' (" + deprecation.summary()
+                                + "); publish the new version on the replacement");
             }
         }
         NavigableMap<Integer, FeatureView> versions =
