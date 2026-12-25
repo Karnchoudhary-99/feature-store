@@ -57,6 +57,7 @@ public final class FeatureStoreCli {
                 case "serve" -> serve(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
+                case "training-set" -> trainingSet(rest, out);
                 case "erase" -> erase(rest, out);
                 case "compact" -> compact(rest, out);
                 case "stats" -> stats(rest, out);
@@ -97,6 +98,17 @@ public final class FeatureStoreCli {
                              [--at instant] [--view churn@v1 | --features a,b]
                              [--min-fresh-rate 0.9]  exit 1 when any feature
                              is below the threshold (cron-friendly alert)
+                  training-set  export a point-in-time training set:
+                             --labels file (--view churn@v1 | --features a,b)
+                             --out file [--format csv|jsonl]
+                             [--labels-format csv|jsonl]
+                             [--label-type auto|numeric|boolean|string]
+                             [--force]  labels are entity_id,event_time,label;
+                             a bad label row refuses the whole export
+                             (dropping it would change the label
+                             distribution); refuses to overwrite --out
+                             without --force; prints a JSON summary
+                             (rows, fully observed, defaulted counts)
                   erase      erase an entity's values (right to be forgotten):
                              --entity id [--feature name]
                              idempotent — an unknown entity reports
@@ -435,6 +447,119 @@ public final class FeatureStoreCli {
             throw new IllegalArgumentException("--" + flag + " is too large: " + raw);
         }
         return (int) value;
+    }
+
+
+    private static int trainingSet(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "labels", "labels-format", "label-type",
+                        "view", "features", "out", "format"),
+                Set.of("force"));
+        Path path = Path.of(cli.require("store"));
+        Path labels = Path.of(cli.require("labels"));
+        Path output = Path.of(cli.require("out"));
+        if ((cli.get("view") == null) == (cli.get("features") == null)) {
+            throw new IllegalArgumentException(
+                    "give exactly one of --view name@vN or --features a,b,c");
+        }
+        if (!Files.exists(labels)) {
+            throw new IllegalArgumentException("labels file " + labels + " does not exist");
+        }
+        if (Files.exists(output) && !cli.has("force")) {
+            throw new IllegalArgumentException(
+                    "output file " + output + " already exists (use --force to overwrite it)");
+        }
+        String labelsFormat = format(cli.get("labels-format"), labels, "labels-format");
+        String format = format(cli.get("format"), output, "format");
+        LabelFile.LabelType labelType = LabelFile.LabelType.parse(
+                cli.getOrDefault("label-type", "auto"));
+        String text = Files.readString(labels, java.nio.charset.StandardCharsets.UTF_8);
+        List<LabelledExample> examples = labelsFormat.equals("csv")
+                ? LabelFile.parseCsv(text, labelType)
+                : LabelFile.parseJsonl(text, labelType);
+        FeatureStore store = load(path);
+        TrainingSet set;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            set = store.trainingSet(pin[0], Integer.parseInt(pin[1]), examples);
+        } else {
+            set = store.trainingSet(parseNameList(cli.get("features"), "features"), examples);
+        }
+        String rendered = format.equals("csv")
+                ? TrainingSetExport.toCsv(set)
+                : TrainingSetExport.toJsonl(set);
+        writeAtomically(output, rendered);
+        List<String> defaultedCounts = set.featureNames().stream()
+                .map(name -> Json.field(name,
+                        Integer.toString(set.defaultedCounts().get(name))))
+                .toList();
+        List<String> defaultRates = set.featureNames().stream()
+                .map(name -> Json.field(name, Json.value(set.defaultRate(name))))
+                .toList();
+        out.println(Json.object(
+                Json.field("out", Json.string(output.toString())),
+                Json.field("format", Json.string(format)),
+                Json.field("view", set.viewId().isEmpty()
+                        ? "null" : Json.string(set.viewId())),
+                Json.field("features", Json.stringArray(set.featureNames())),
+                Json.field("rows", Integer.toString(set.size())),
+                Json.field("fully_observed_rows",
+                        Integer.toString(set.fullyObservedRows())),
+                Json.field("defaulted_counts",
+                        Json.object(defaultedCounts.toArray(String[]::new))),
+                Json.field("default_rates",
+                        Json.object(defaultRates.toArray(String[]::new)))));
+        return 0;
+    }
+
+    /** csv|jsonl, from the flag or the file extension; never guessed further. */
+    private static String format(String flag, Path file, String flagName) {
+        String format = flag;
+        if (format == null) {
+            String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+            if (name.endsWith(".csv")) {
+                format = "csv";
+            } else if (name.endsWith(".jsonl") || name.endsWith(".ndjson")) {
+                format = "jsonl";
+            } else {
+                throw new IllegalArgumentException(
+                        "cannot tell the format of " + file
+                                + " from its name; pass --" + flagName + " csv or --"
+                                + flagName + " jsonl");
+            }
+        }
+        if (!format.equals("csv") && !format.equals("jsonl")) {
+            throw new IllegalArgumentException(
+                    "unknown format '" + format + "' (expected csv or jsonl)");
+        }
+        return format;
+    }
+
+    /**
+     * Writes via a sibling temp file and an atomic move, so a crash
+     * mid-export never leaves a truncated training set that a job
+     * would happily train on.
+     */
+    private static void writeAtomically(Path output, String content) throws IOException {
+        Path parent = output.toAbsolutePath().getParent();
+        if (parent == null || !Files.isDirectory(parent)) {
+            throw new IllegalArgumentException(
+                    "output directory " + parent + " does not exist");
+        }
+        Path temp = Files.createTempFile(parent, ".training-set-", ".tmp");
+        try {
+            Files.writeString(temp, content, java.nio.charset.StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, output,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(temp, output,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     private static int erase(String[] args, PrintStream out) throws IOException {
