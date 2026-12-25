@@ -243,6 +243,9 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                 Json.field("constraints", constraintsJson(def.constraints()))));
         store.derivedFeature(name).ifPresent(derived -> fields.add(
                 Json.field("inputs", Json.stringArray(derived.inputs()))));
+        fields.add(Json.field("deprecated", Json.value(store.isDeprecated(name))));
+        fields.add(Json.field("deprecation",
+                DeprecationJson.render(store.deprecation(name))));
         return Json.object(fields.toArray(new String[0]));
     }
 
