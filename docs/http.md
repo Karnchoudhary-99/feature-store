@@ -30,6 +30,7 @@ store's monitor and queue instead of racing.
 | `GET /features` | every definition: name, type, default, `ttl_seconds` (null = never stale), `derived`, `inputs` for derived features, `constraints`, and `deprecated` with the `deprecation` object (reason, replacement, `deprecated_at`; null when active — see [deprecation.md](deprecation.md)) |
 | `GET /features/{name}` | one definition, or 404 |
 | `GET /features/{name}/lineage` | upstream inputs (direct/transitive/raw, depth), downstream dependents, and direct/affected view versions with `via_features`, or 404 (see [lineage.md](lineage.md)) |
+| `GET /deprecated` | retirement checklist: every deprecated feature with `still_in_use` and the direct/affected published view versions still depending on it (see [deprecation.md](deprecation.md)) |
 | `GET /views` | every published version of every view |
 | `GET /views/{name}` | the latest version |
 | `GET /views/{name}/{version}` | one exact version (`2` or `v2`); 404 lists the published versions |

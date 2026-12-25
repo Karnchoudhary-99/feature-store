@@ -38,6 +38,7 @@ All commands take `--store <path>` (flags accept `--name value` and
 | `stats` | | Snapshot counts: features, derived, views, values, entities. |
 | `deprecate` | `--feature name --reason text [--replacement name] --at instant` | Retire a feature (see [deprecation.md](deprecation.md)). `--at` is required, never silently "now". History and pinned views keep serving; ingestion and new view versions naming it are refused with the reason and replacement. |
 | `reactivate` | `--feature name` | Undo a deprecation. Reactivating a feature that is not deprecated exits 2. |
+| `deprecated` | | Retirement checklist: every deprecated feature with the published view versions still depending on it (`still_in_use`, direct/affected views). A snapshot holds no derived features, so dependence here is direct naming only. |
 | `lineage` | `--feature name` | What the feature reads, what reads it, and which view versions a change affects (see [lineage.md](lineage.md)). A snapshot holds no derived features, so dependents are empty here; unknown features exit 2, never an empty lineage. |
 
 ## Exit codes

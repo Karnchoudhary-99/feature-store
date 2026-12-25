@@ -103,7 +103,11 @@ future one).
       pinned consumers; reactivation undoes a mistaken retirement;
       library, CLI (`deprecate`/`reactivate`), HTTP discovery and
       snapshots (deprecation lines after the values, applied last
-      on restore, old snapshots unchanged)
+      on restore, old snapshots unchanged); a retirement
+      checklist (`deprecatedUsage`, CLI `deprecated`, HTTP
+      `GET /deprecated`) names the published view versions still
+      depending on each deprecated feature, directly or through
+      a derived feature
 - [x] Lineage and impact analysis: what a feature reads (direct,
       transitive and raw inputs, depth) and what a change to it
       would touch (direct/transitive dependents, direct and
@@ -117,7 +121,7 @@ future one).
 ## Quick start
 
 ```bash
-gradle test   # 336 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 342 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
@@ -130,7 +134,7 @@ gradle test   # 336 tests: registry, TTL, point-in-time, vectors, views, batch,
               # deprecation record/store/ingest/dependence/snapshot/HTTP/CLI
 gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness/
               # training-set/distribution/drift/erase/compact/lineage/
-              # deprecate/reactivate
+              # deprecate/reactivate/deprecated
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same

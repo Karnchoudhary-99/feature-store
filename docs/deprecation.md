@@ -49,16 +49,33 @@ Retirement stops **new dependence** and nothing else:
 `store.deprecatedFeatures()` (in the order recorded) and
 `store.activeFeatureNames()` expose the state to the library.
 
+## The retirement checklist
+
+Deprecation stops new dependence; `store.deprecatedUsage()`
+names the old dependence that remains — every deprecated
+feature with the published view versions still depending on it,
+directly (`directViews`) or through a derived feature
+(`affectedViews`, each naming the view features the impact
+arrives through). A deprecated feature with no affected views
+is fully retired; the rest are the pinned consumers that still
+need it, which is exactly the list to work through before its
+history is allowed to age out. The CLI `deprecated` command and
+HTTP `GET /deprecated` render the same checklist as JSON
+(`still_in_use` per feature); in a snapshot there are no derived
+features, so CLI dependence is direct naming only.
+
 ## Surfaces
 
 - **CLI:** `deprecate --feature name --reason text
   [--replacement name] --at instant` (`--at` is required, never
-  silently "now") and `reactivate --feature name`. The `features`
+  silently "now"), `reactivate --feature name`, and `deprecated`
+  for the retirement checklist. The `features`
   list carries `deprecated` and the full `deprecation` object
   (null when active). See [cli.md](cli.md).
 - **HTTP:** discovery only — `GET /features` and
   `GET /features/{name}` carry `deprecated` plus the same
-  `deprecation` object. There is deliberately no unauthenticated
+  `deprecation` object, and `GET /deprecated` is the retirement
+  checklist. There is deliberately no unauthenticated
   route that retires a feature, for the same reason there is no
   HTTP delete: that decision goes through the library or the
   CLI. See [http.md](http.md).

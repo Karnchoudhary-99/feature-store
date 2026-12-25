@@ -99,6 +99,7 @@ cli deprecate --store "$STORE" --feature txn_count_7d \
   --reason "superseded by the 28-day window" \
   --replacement txn_count_28d --at 2026-12-20T00:00:00Z
 cli features --store "$STORE"
+cli deprecated --store "$STORE"
 cli ingest --store "$STORE" --entity user-42 --feature txn_count_7d --value 9 \
   --at 2026-12-20T00:00:00Z || echo "(exit $? — deprecated feature refused)"
 cli serve --store "$STORE" --entity user-42 --view churn@v1 \

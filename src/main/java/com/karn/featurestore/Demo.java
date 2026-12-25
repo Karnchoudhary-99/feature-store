@@ -232,6 +232,8 @@ public final class Demo {
         System.out.println("  pinned churn@v2 as of 2026-12-05 still serves txn_count_7d = "
                 + store.vector("user-42", "churn", 2, dec5).values().get("txn_count_7d")
                 + "; active features now " + store.activeFeatureNames());
+        store.deprecatedUsage().forEach(usage ->
+                System.out.println("  retirement checklist: " + usage.summary()));
 
         // Data lifecycle: retention compaction drops history older
         // than Dec 12 but keeps the value each feature held then
