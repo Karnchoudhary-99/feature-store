@@ -20,8 +20,11 @@ class HttpLineageTest {
             assertTrue(response.json().contains("\"depth\":1"), response.json());
             assertTrue(response.json().contains(
                     "\"direct_inputs\":[\"spend_7d\",\"txn_count_7d\"]"), response.json());
+            // Transitive/raw inputs are in registration order
+            // (txn_count_7d registered before spend_7d here),
+            // unlike direct_inputs, which keep declared order.
             assertTrue(response.json().contains(
-                    "\"raw_inputs\":[\"spend_7d\",\"txn_count_7d\"]"), response.json());
+                    "\"raw_inputs\":[\"txn_count_7d\",\"spend_7d\"]"), response.json());
             assertTrue(response.json().contains("\"transitive_dependents\":[]"),
                     response.json());
         }
