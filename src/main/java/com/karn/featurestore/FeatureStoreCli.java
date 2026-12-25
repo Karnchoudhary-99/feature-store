@@ -66,6 +66,7 @@ public final class FeatureStoreCli {
                 case "lineage" -> lineage(rest, out);
                 case "deprecate" -> deprecate(rest, out);
                 case "reactivate" -> reactivate(rest, out);
+                case "deprecated" -> deprecated(rest, out);
                 default -> throw new IllegalArgumentException(
                         "unknown command '" + command + "' (try: help)");
             };
@@ -146,6 +147,11 @@ public final class FeatureStoreCli {
                              history and pinned views keep serving;
                              ingestion and new views are refused
                   reactivate undo a deprecation: --feature name
+                  deprecated retirement checklist: every deprecated
+                             feature with the published view versions
+                             still depending on it (a snapshot holds
+                             no derived features, so dependence here
+                             is direct naming only)
                   lineage    what a feature reads, what reads it, and
                              which view versions a change affects:
                              --feature name (a snapshot holds no
@@ -852,6 +858,13 @@ public final class FeatureStoreCli {
         out.println(Json.object(
                 Json.field("reactivated", Json.string(lifted.feature())),
                 Json.field("lifted_deprecation", DeprecationJson.render(lifted))));
+        return 0;
+    }
+
+    private static int deprecated(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args, Set.of("store"), Set.of());
+        FeatureStore store = load(Path.of(cli.require("store")));
+        out.println(DeprecationJson.renderUsageList(store.deprecatedUsage()));
         return 0;
     }
 

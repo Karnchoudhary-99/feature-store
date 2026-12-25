@@ -81,6 +81,21 @@ class CliDeprecationTest {
     }
 
     @Test
+    void deprecatedCommandIsTheRetirementChecklist() {
+        CliTestSupport.Result empty = cli.run("deprecated");
+        assertEquals(0, empty.exitCode(), empty.err());
+        assertEquals("{\"deprecated\":[]}", empty.out().strip());
+
+        deprecate();
+        CliTestSupport.Result checklist = cli.run("deprecated");
+        assertEquals(0, checklist.exitCode(), checklist.err());
+        assertTrue(checklist.out().contains("\"still_in_use\":true"), checklist.out());
+        assertTrue(checklist.out().contains("\"id\":\"churn@v1\""), checklist.out());
+        assertTrue(checklist.out().contains("\"replacement\":\"txn_count_28d\""),
+                checklist.out());
+    }
+
+    @Test
     void reactivateRestoresIngestion() {
         deprecate();
         CliTestSupport.Result result = cli.run(
