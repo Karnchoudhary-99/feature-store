@@ -23,7 +23,7 @@ All commands take `--store <path>` (flags accept `--name value` and
 | --- | --- | --- |
 | `init` | `[--force]` | Create an empty store. Refuses to overwrite without `--force`. |
 | `register` | `--name --type --default [--ttl-days N \| --ttl-hours N \| --ttl-minutes N]` | Register a feature (`numeric` / `categorical` / `boolean`). Definitions are immutable; re-registering is an error. |
-| `features` | | List registered features with type, default and TTL. |
+| `features` | | List registered features with type, default, TTL, constraints and deprecation state (`deprecated` plus the `deprecation` object, null when active). |
 | `view` | `--name --version --features a,b,c [--description text]` | Publish a view version. Unregistered features and re-published versions are refused. |
 | `views` | `[--name churn]` | List published view versions in order. |
 | `ingest` | `--entity --feature --value --at` | Record one value. `--at` is required — an ISO-8601 instant or epoch seconds, never silently "now" — so event time is always the caller's choice. |
@@ -36,6 +36,8 @@ All commands take `--store <path>` (flags accept `--name value` and
 | `erase` | `--entity id [--feature name]` | Erase an entity's values (right to be forgotten), or one feature's history for it. Idempotent: an unknown entity reports `existed:false` and still exits 0. See [lifecycle.md](lifecycle.md). |
 | `compact` | `--before instant [--feature name]` | Retention compaction: drop history older than the cutoff, keeping the value held at the cutoff. `--before` is required, never silently "now". See [lifecycle.md](lifecycle.md). |
 | `stats` | | Snapshot counts: features, derived, views, values, entities. |
+| `deprecate` | `--feature name --reason text [--replacement name] --at instant` | Retire a feature (see [deprecation.md](deprecation.md)). `--at` is required, never silently "now". History and pinned views keep serving; ingestion and new view versions naming it are refused with the reason and replacement. |
+| `reactivate` | `--feature name` | Undo a deprecation. Reactivating a feature that is not deprecated exits 2. |
 | `lineage` | `--feature name` | What the feature reads, what reads it, and which view versions a change affects (see [lineage.md](lineage.md)). A snapshot holds no derived features, so dependents are empty here; unknown features exit 2, never an empty lineage. |
 
 ## Exit codes

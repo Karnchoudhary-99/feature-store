@@ -53,3 +53,9 @@ curl -s -X POST "$BASE/ingest/batch?format=csv" -H 'Content-Type: text/csv' \
 # txn_count_7d would touch downstream.
 curl -s "$BASE/features/avg_txn_value/lineage"; echo
 curl -s "$BASE/features/txn_count_7d/lineage"; echo
+
+# Deprecation is discovery-only over HTTP: the feature carries
+# "deprecated" plus the deprecation object (reason, replacement,
+# deprecated_at), or null when active. Retiring a feature goes
+# through the library or CLI, never an unauthenticated route.
+curl -s "$BASE/features/txn_count_7d"; echo

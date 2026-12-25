@@ -32,7 +32,8 @@ import java.util.TreeSet;
  * {"kind":"derived","name":"avg_txn_value","type":"NUMERIC","default":0,"ttl":null,"inputs":"spend_7d,txn_count_7d"}
  * {"kind":"view","name":"churn","version":1,"features":"plan,is_active","description":"…"}
  * {"kind":"value","entity_id":"user-42","feature":"plan","value":"pro","event_time":"2026-12-11T00:00:00Z"}
- * {"kind":"end","features":1,"derived":1,"views":1,"values":1,"entities":1}
+ * {"kind":"deprecation","feature":"txn_count_7d","reason":"superseded","replacement":"txn_count_28d","deprecated_at":"2026-12-20T00:00:00Z"}
+ * {"kind":"end","features":1,"derived":1,"views":1,"values":1,"entities":1,"deprecated":1}
  * </pre>
  *
  * <p>Definitions are written in registration order (a derived
@@ -143,14 +144,30 @@ public final class StoreSnapshot {
             }
         }
 
+        for (FeatureDeprecation deprecation : store.deprecatedFeatures()) {
+            lines.add(Json.object(
+                    Json.field("kind", Json.string("deprecation")),
+                    Json.field("feature", Json.string(deprecation.feature())),
+                    Json.field("reason", Json.string(deprecation.reason())),
+                    Json.field("replacement", deprecation.replacement() == null
+                            ? "null" : Json.string(deprecation.replacement())),
+                    Json.field("deprecated_at",
+                            Json.string(deprecation.deprecatedAt().toString()))));
+        }
+
         SnapshotStats stats = stats(store);
-        lines.add(Json.object(
+        List<String> endFields = new ArrayList<>(List.of(
                 Json.field("kind", Json.string("end")),
                 Json.field("features", Integer.toString(stats.features())),
                 Json.field("derived", Integer.toString(stats.derived())),
                 Json.field("views", Integer.toString(stats.views())),
                 Json.field("values", Integer.toString(stats.values())),
                 Json.field("entities", Integer.toString(stats.entities()))));
+        if (!store.deprecatedFeatures().isEmpty()) {
+            endFields.add(Json.field("deprecated",
+                    Integer.toString(store.deprecatedFeatures().size())));
+        }
+        lines.add(Json.object(endFields.toArray(new String[0])));
         return String.join("\n", lines) + "\n";
     }
 
@@ -172,7 +189,7 @@ public final class StoreSnapshot {
         FeatureStore store = new FeatureStore();
         Set<String> seenValues = new HashSet<>();
         Set<String> derivedInSnapshot = new TreeSet<>();
-        int phase = 0; // 0 header, 1 definitions, 2 views, 3 values, 4 end
+        int phase = 0; // 0 header, 1 definitions, 2 views, 3 values, 4 deprecations, 5 end
         boolean ended = false;
         String[] lines = snapshot.split("\n", -1);
         for (int i = 0; i < lines.length; i++) {
@@ -257,20 +274,50 @@ public final class StoreSnapshot {
                         }
                         store.ingest(entityId, feature, row.get("value"), eventTime);
                     }
+                    case "deprecation" -> {
+                        if (phase < 1 || phase > 4) {
+                            throw corrupt(lineNo, "'deprecation' line out of order;"
+                                    + " deprecations follow definitions, views and values");
+                        }
+                        phase = 4;
+                        requireKeys(row, lineNo, "kind", "feature", "reason",
+                                "replacement", "deprecated_at");
+                        Object replacement = row.get("replacement");
+                        if (replacement != null && !(replacement instanceof String)) {
+                            throw corrupt(lineNo, "field 'replacement' must be a string"
+                                    + " or null, got " + replacement);
+                        }
+                        store.deprecate(new FeatureDeprecation(
+                                stringField(row, "feature", lineNo),
+                                stringField(row, "reason", lineNo),
+                                (String) replacement,
+                                instantField(row, "deprecated_at", lineNo)));
+                    }
                     case "end" -> {
                         if (phase < 1) {
                             throw corrupt(lineNo, "'end' line before the header");
                         }
-                        phase = 4;
+                        phase = 5;
                         ended = true;
-                        requireKeys(row, lineNo, "kind", "features", "derived",
-                                "views", "values", "entities");
+                        requireKeysWithOptional(row, lineNo,
+                                Set.of("kind", "features", "derived",
+                                        "views", "values", "entities"),
+                                Set.of("deprecated"));
                         SnapshotStats declared = new SnapshotStats(
                                 intField(row, "features", lineNo),
                                 intField(row, "derived", lineNo),
                                 intField(row, "views", lineNo),
                                 intField(row, "values", lineNo),
                                 intField(row, "entities", lineNo));
+                        int declaredDeprecated = row.containsKey("deprecated")
+                                ? intField(row, "deprecated", lineNo) : 0;
+                        if (declaredDeprecated != store.deprecatedFeatures().size()) {
+                            throw corrupt(lineNo, "closing deprecated count "
+                                    + declaredDeprecated + " does not match the "
+                                    + store.deprecatedFeatures().size()
+                                    + " deprecation line(s) in the snapshot body"
+                                    + "; the file is truncated or was edited");
+                        }
                         SnapshotStats actual = stats(store);
                         if (!declared.equals(actual)) {
                             throw corrupt(lineNo, "closing counts " + declared

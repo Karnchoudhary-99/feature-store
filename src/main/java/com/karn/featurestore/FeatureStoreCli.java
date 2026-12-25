@@ -64,6 +64,8 @@ public final class FeatureStoreCli {
                 case "compact" -> compact(rest, out);
                 case "stats" -> stats(rest, out);
                 case "lineage" -> lineage(rest, out);
+                case "deprecate" -> deprecate(rest, out);
+                case "reactivate" -> reactivate(rest, out);
                 default -> throw new IllegalArgumentException(
                         "unknown command '" + command + "' (try: help)");
             };
@@ -138,6 +140,12 @@ public final class FeatureStoreCli {
                              the value held at the cutoff; --before is
                              required, never silently "now"
                   stats      snapshot counts as JSON
+                  deprecate  retire a feature: --feature name
+                             --reason text [--replacement name]
+                             --at instant (required, never "now")
+                             history and pinned views keep serving;
+                             ingestion and new views are refused
+                  reactivate undo a deprecation: --feature name
                   lineage    what a feature reads, what reads it, and
                              which view versions a change affects:
                              --feature name (a snapshot holds no
@@ -817,6 +825,36 @@ public final class FeatureStoreCli {
         return 0;
     }
 
+    private static int deprecate(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(
+                args, Set.of("store", "feature", "reason", "replacement", "at"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        FeatureStore store = load(path);
+        // --at is required, never silently "now": when a feature was
+        // retired is part of the record consumers will read.
+        FeatureDeprecation deprecation = store.deprecate(
+                cli.require("feature"),
+                cli.require("reason"),
+                cli.get("replacement"),
+                parseInstant(cli.require("at"), "at"));
+        StoreSnapshot.save(store, path);
+        out.println(Json.object(
+                Json.field("deprecated", DeprecationJson.render(deprecation))));
+        return 0;
+    }
+
+    private static int reactivate(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args, Set.of("store", "feature"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        FeatureStore store = load(path);
+        FeatureDeprecation lifted = store.reactivate(cli.require("feature"));
+        StoreSnapshot.save(store, path);
+        out.println(Json.object(
+                Json.field("reactivated", Json.string(lifted.feature())),
+                Json.field("lifted_deprecation", DeprecationJson.render(lifted))));
+        return 0;
+    }
+
     // ------------------------------------------------------------- helpers
 
     private static String featureJson(FeatureStore store, String name) {
@@ -833,7 +871,10 @@ public final class FeatureStoreCli {
                 Json.field("ttl", def.ttl() == null ? "null" : Json.string(def.ttl().toString())),
                 Json.field("derived", Boolean.toString(derived)),
                 Json.field("inputs", inputs),
-                Json.field("constraints", constraintsJson(def.constraints())));
+                Json.field("constraints", constraintsJson(def.constraints())),
+                Json.field("deprecated", Boolean.toString(store.isDeprecated(name))),
+                Json.field("deprecation",
+                        DeprecationJson.render(store.deprecation(name))));
     }
 
     /** --min/--max (numeric) or --allowed a,b,c (categorical), never both. */

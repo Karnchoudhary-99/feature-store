@@ -208,6 +208,31 @@ public final class Demo {
         System.out.println("Lineage of avg_txn_value: raw inputs "
                 + avgLineage.rawInputs() + " at depth " + avgLineage.depth());
 
+        // Deprecation: txn_count_7d is retired in favour of a
+        // 28-day window. New data and new view versions naming it
+        // are refused with the reason and the replacement, while
+        // churn@v2 — published before the retirement — keeps
+        // serving its pinned model from the history that remains.
+        store.register(new FeatureDef("txn_count_28d", FeatureType.NUMERIC, 0,
+                Duration.ofDays(28), ValueConstraints.atLeast(0)));
+        System.out.println("Deprecation: " + store.deprecate(
+                "txn_count_7d", "superseded by the 28-day window",
+                "txn_count_28d", dec20).summary());
+        try {
+            store.ingest("user-42", "txn_count_7d", 9, dec20);
+        } catch (IllegalArgumentException e) {
+            System.out.println("  ingest refused: " + e.getMessage());
+        }
+        try {
+            store.registerView(new FeatureView(
+                    "churn", 3, List.of("plan", "is_active", "txn_count_7d")));
+        } catch (IllegalArgumentException e) {
+            System.out.println("  churn@v3 refused: " + e.getMessage());
+        }
+        System.out.println("  pinned churn@v2 as of 2026-12-05 still serves txn_count_7d = "
+                + store.vector("user-42", "churn", 2, dec5).values().get("txn_count_7d")
+                + "; active features now " + store.activeFeatureNames());
+
         // Data lifecycle: retention compaction drops history older
         // than Dec 12 but keeps the value each feature held then
         // (user-42's free plan drops behind the pro anchor), so reads

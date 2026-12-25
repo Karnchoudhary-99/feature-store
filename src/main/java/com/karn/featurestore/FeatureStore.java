@@ -42,6 +42,8 @@ public final class FeatureStore {
     private final Map<String, FeatureDef> definitions = new LinkedHashMap<>();
     /** Derived features by name; their definitions also live in {@link #definitions}. */
     private final Map<String, DerivedFeature> derived = new LinkedHashMap<>();
+    /** Retirement notices by feature name, in deprecation order. */
+    private final Map<String, FeatureDeprecation> deprecations = new LinkedHashMap<>();
     /** viewName -> version -> view, versions ascending */
     private final Map<String, NavigableMap<Integer, FeatureView>> views = new LinkedHashMap<>();
     /** entityId -> featureName -> eventTime -> value */
@@ -89,6 +91,13 @@ public final class FeatureStore {
                         "derived feature '" + feature.name() + "' reads unknown input '"
                                 + input + "'; register the input first");
             }
+            FeatureDeprecation deprecation = deprecations.get(input);
+            if (deprecation != null) {
+                throw new IllegalArgumentException(
+                        "derived feature '" + feature.name() + "' reads deprecated input '"
+                                + input + "' (" + deprecation.summary()
+                                + "); build on the replacement instead");
+            }
         }
         if (definitions.putIfAbsent(feature.name(), feature.definition()) != null) {
             throw new IllegalStateException(
@@ -111,6 +120,93 @@ public final class FeatureStore {
     /** Derived feature names, in registration order. */
     public List<String> derivedNames() {
         return List.copyOf(derived.keySet());
+    }
+
+    // ---------------------------------------------------------- deprecation
+
+    /**
+     * Retires a feature: the definition and its history stay, so
+     * pinned view versions keep serving and training rows keep
+     * reproducing, but new dependence stops — ingestion is refused
+     * and no new view version or derived feature may build on it.
+     * The replacement, when named, must be registered and still
+     * active: pointing consumers at another retired feature would
+     * just move the problem. Deprecating twice is an error rather
+     * than a silent rewrite of the original reason.
+     */
+    public FeatureDeprecation deprecate(FeatureDeprecation deprecation) {
+        Objects.requireNonNull(deprecation, "deprecation");
+        requireDefinition(deprecation.feature());
+        FeatureDeprecation existing = deprecations.get(deprecation.feature());
+        if (existing != null) {
+            throw new IllegalStateException(
+                    "feature '" + deprecation.feature() + "' is already deprecated ("
+                            + existing.summary() + "); reactivate it first if the"
+                            + " retirement was a mistake");
+        }
+        if (deprecation.hasReplacement()) {
+            String replacement = deprecation.replacement();
+            if (!definitions.containsKey(replacement)) {
+                throw new IllegalArgumentException(
+                        "replacement '" + replacement + "' for deprecated feature '"
+                                + deprecation.feature() + "' is not registered;"
+                                + " register the successor first");
+            }
+            if (deprecations.containsKey(replacement)) {
+                throw new IllegalArgumentException(
+                        "replacement '" + replacement + "' for deprecated feature '"
+                                + deprecation.feature() + "' is itself deprecated ("
+                                + deprecations.get(replacement).summary()
+                                + "); name an active successor");
+            }
+        }
+        deprecations.put(deprecation.feature(), deprecation);
+        return deprecation;
+    }
+
+    /** Convenience for {@link #deprecate(FeatureDeprecation)}. */
+    public FeatureDeprecation deprecate(
+            String featureName, String reason, String replacement, Instant at) {
+        return deprecate(new FeatureDeprecation(featureName, reason, replacement, at));
+    }
+
+    /**
+     * Undoes a deprecation — the retirement was a mistake, or the
+     * successor fell through. Ingestion and new views may use the
+     * feature again. Reactivating a feature that is not deprecated
+     * is an error, so a typo'd name cannot read as success.
+     *
+     * @return the deprecation that was lifted
+     */
+    public FeatureDeprecation reactivate(String featureName) {
+        requireDefinition(featureName);
+        FeatureDeprecation removed = deprecations.remove(featureName);
+        if (removed == null) {
+            throw new IllegalStateException(
+                    "feature '" + featureName + "' is not deprecated; nothing to reactivate");
+        }
+        return removed;
+    }
+
+    /** Whether {@code featureName} has been retired. */
+    public boolean isDeprecated(String featureName) {
+        return deprecations.containsKey(featureName);
+    }
+
+    /** The retirement notice for {@code featureName}, if it has one. */
+    public Optional<FeatureDeprecation> deprecation(String featureName) {
+        return Optional.ofNullable(deprecations.get(featureName));
+    }
+
+    /** Every deprecation in force, in the order they were recorded. */
+    public List<FeatureDeprecation> deprecatedFeatures() {
+        return List.copyOf(deprecations.values());
+    }
+
+    /** Registered features that are not deprecated, in registration order. */
+    public List<String> activeFeatureNames() {
+        return definitions.keySet().stream()
+                .filter(name -> !deprecations.containsKey(name)).toList();
     }
 
     /** Entity ids that have at least one ingested value. */
@@ -146,6 +242,16 @@ public final class FeatureStore {
                 throw new IllegalArgumentException(
                         "view " + view.id() + " names unknown feature '" + featureName
                                 + "'; register the feature first");
+            }
+            FeatureDeprecation deprecation = deprecations.get(featureName);
+            if (deprecation != null) {
+                // Already-published versions naming it keep serving
+                // their pinned models; a new version is new
+                // dependence, and that is what retirement stops.
+                throw new IllegalArgumentException(
+                        "view " + view.id() + " names deprecated feature '" + featureName
+                                + "' (" + deprecation.summary()
+                                + "); publish the new version on the replacement");
             }
         }
         NavigableMap<Integer, FeatureView> versions =
@@ -309,7 +415,9 @@ public final class FeatureStore {
      * {@code value} at {@code eventTime}. The value is type-checked
      * and checked against the definition's declared value
      * constraints; an out-of-domain value is rejected and nothing
-     * is recorded.
+     * is recorded. A deprecated feature refuses ingestion outright
+     * (its history stays readable) — batch ingestion reports that
+     * as a per-row error like any other rejection.
      */
     public void ingest(String entityId, String featureName, Object value, Instant eventTime) {
         Objects.requireNonNull(entityId, "entityId");
@@ -323,6 +431,16 @@ public final class FeatureStore {
                     "feature '" + featureName + "' is derived from "
                             + derived.get(featureName).inputs()
                             + " and cannot be ingested; ingest its inputs instead");
+        }
+        FeatureDeprecation deprecation = deprecations.get(featureName);
+        if (deprecation != null) {
+            // Retirement stops new data, not old reads: history and
+            // serving are untouched, but a pipeline still writing a
+            // deprecated feature is told loudly, per row in a batch,
+            // instead of feeding a feature nobody should depend on.
+            throw new IllegalArgumentException(
+                    "feature '" + featureName + "' is deprecated ("
+                            + deprecation.summary() + "); ingestion refused");
         }
         Object normalized = def.type().normalize(featureName, value);
         // Declared domain is part of the definition: an out-of-domain

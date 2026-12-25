@@ -89,4 +89,23 @@ cli erase --store "$STORE" --entity user-7
 # (dependents are empty in a snapshot — derived features are code).
 cli lineage --store "$STORE" --feature txn_count_7d
 
+# Deprecation: retire txn_count_7d in favour of a 28-day window.
+# Ingestion is refused with the reason and replacement, the pinned
+# churn@v1 keeps serving from history, and a mistaken retirement
+# can be reactivated — then retired for real.
+cli register --store "$STORE" --name txn_count_28d --type numeric --default 0 \
+  --ttl-days 28 --min 0
+cli deprecate --store "$STORE" --feature txn_count_7d \
+  --reason "superseded by the 28-day window" \
+  --replacement txn_count_28d --at 2026-12-20T00:00:00Z
+cli features --store "$STORE"
+cli ingest --store "$STORE" --entity user-42 --feature txn_count_7d --value 9 \
+  --at 2026-12-20T00:00:00Z || echo "(exit $? — deprecated feature refused)"
+cli serve --store "$STORE" --entity user-42 --view churn@v1 \
+  --at 2026-12-05T00:00:00Z
+cli reactivate --store "$STORE" --feature txn_count_7d
+cli deprecate --store "$STORE" --feature txn_count_7d \
+  --reason "superseded by the 28-day window" \
+  --replacement txn_count_28d --at 2026-12-21T00:00:00Z
+
 cli stats --store "$STORE"
