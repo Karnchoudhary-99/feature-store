@@ -63,6 +63,7 @@ public final class FeatureStoreCli {
                 case "erase" -> erase(rest, out);
                 case "compact" -> compact(rest, out);
                 case "stats" -> stats(rest, out);
+                case "lineage" -> lineage(rest, out);
                 default -> throw new IllegalArgumentException(
                         "unknown command '" + command + "' (try: help)");
             };
@@ -137,6 +138,13 @@ public final class FeatureStoreCli {
                              the value held at the cutoff; --before is
                              required, never silently "now"
                   stats      snapshot counts as JSON
+                  lineage    what a feature reads, what reads it, and
+                             which view versions a change affects:
+                             --feature name (a snapshot holds no
+                             derived features — transformations are
+                             code — so dependents are empty here;
+                             the library/HTTP lineage shows the
+                             full derived graph)
                   help       this text
 
                 types: numeric | categorical | boolean
@@ -797,6 +805,15 @@ public final class FeatureStoreCli {
         out.println(Json.object(
                 Json.field("store", Json.string(path.toString())),
                 Json.field("stats", statsJson(StoreSnapshot.stats(store)))));
+        return 0;
+    }
+
+    private static int lineage(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args, Set.of("store", "feature"), Set.of());
+        FeatureStore store = load(Path.of(cli.require("store")));
+        // Unknown feature throws from the library, so the CLI can
+        // never print an empty lineage that reads as "safe to drop".
+        out.println(LineageJson.render(store.lineage(cli.require("feature"))));
         return 0;
     }
 
