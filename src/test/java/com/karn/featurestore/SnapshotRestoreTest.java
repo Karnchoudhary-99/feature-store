@@ -53,7 +53,7 @@ class SnapshotRestoreTest {
         assertCorrupt(HEADER
                 + "{\"kind\":\"feature\",\"name\":\"plan\",\"type\":\"CATEGORICAL\","
                 + "\"default\":\"free\",\"ttl\":null,\"surprise\":1}\n",
-                "line 2: expected exactly the fields");
+                "line 2: expected the fields");
         assertCorrupt(HEADER + "not json\n", "line 2");
     }
 
