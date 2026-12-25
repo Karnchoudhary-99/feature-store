@@ -27,7 +27,10 @@ import java.util.concurrent.Executors;
  * <ul>
  *   <li>{@code GET /health} — liveness plus registry sizes</li>
  *   <li>{@code GET /features} / {@code GET /features/{name}} — the
- *       registered definitions, derived ones flagged with inputs</li>
+ *       registered definitions, derived ones flagged with inputs;
+ *       {@code GET /features/{name}/lineage} — what the feature
+ *       reads, what reads it, and which published view versions a
+ *       change to it would affect</li>
  *   <li>{@code GET /views} / {@code GET /views/{name}} /
  *       {@code GET /views/{name}/{version}} — published views
  *       (latest, or one exact pinned version)</li>
@@ -217,6 +220,13 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                 throw new HttpError(404, "unknown feature '" + name + "'");
             }
             return new Response(200, featureJson(name));
+        }
+        if (path.size() == 3 && path.get(2).equals("lineage")) {
+            String name = path.get(1);
+            if (store.definition(name).isEmpty()) {
+                throw new HttpError(404, "unknown feature '" + name + "'");
+            }
+            return new Response(200, LineageJson.render(store.lineage(name)));
         }
         throw new HttpError(404, "no such route: GET /" + String.join("/", path));
     }

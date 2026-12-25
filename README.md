@@ -95,10 +95,20 @@ future one).
       defaulted summary, and drift with a `--min-psi` cron alert
       where insufficient data always alerts
 
+- [x] Lineage and impact analysis: what a feature reads (direct,
+      transitive and raw inputs, depth) and what a change to it
+      would touch (direct/transitive dependents, direct and
+      affected published view versions with the features the
+      impact arrives through) — a raw feature no view names can
+      still be load-bearing through a derived feature; unknown
+      features are an error, never an empty lineage that reads as
+      safe to drop; library, HTTP (`/features/{name}/lineage`)
+      and CLI, one shared JSON shape
+
 ## Quick start
 
 ```bash
-gradle test   # 278 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 297 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
@@ -106,16 +116,18 @@ gradle test   # 278 tests: registry, TTL, point-in-time, vectors, views, batch,
               # entity/per-feature erasure, compaction anchor/TTL/idempotence,
               # CLI erase/compact, labels typing/all-or-nothing, CLI
               # training-set export/refusals, CLI distribution/drift/PSI alert,
-              # value constraints domain/ingest/derived/snapshot/CLI/HTTP
+              # value constraints domain/ingest/derived/snapshot/CLI/HTTP,
+              # lineage closure/dependents/affected views/HTTP/CLI
 gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness/
-              # training-set/distribution/drift/erase/compact
+              # training-set/distribution/drift/erase/compact/lineage
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
               # store over HTTP, snapshot capture + restore, then the
               # freshness report with its alert list, December's plan
-              # distribution and first-half vs second-half drift, then
-              # retention compaction and an idempotent entity erasure
+              # distribution and first-half vs second-half drift, the
+              # lineage impact of retiring txn_count_7d, then retention
+              # compaction and an idempotent entity erasure
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
@@ -139,7 +151,8 @@ with a runnable walkthrough in [examples/cli.sh](examples/cli.sh);
 erasure and retention-compaction semantics are in
 [docs/lifecycle.md](docs/lifecycle.md); declared value domains and
 where they are enforced are in
-[docs/validation.md](docs/validation.md).
+[docs/validation.md](docs/validation.md); lineage and impact
+analysis are in [docs/lineage.md](docs/lineage.md).
 
 ## Design notes
 
@@ -190,6 +203,10 @@ where they are enforced are in
   value is rejected at ingest, reported per row in a batch, and a
   derived result outside its domain defaults visibly — bad data
   never reaches a model looking real.
+- Lineage is a pure function of the registry, so erasure and
+  compaction cannot rewrite the impact answer, and every published
+  view version counts — a model pinned to an old version breaks
+  just as hard when its feature is retired.
 - The HTTP layer adds no second semantics: a served vector is the
   library vector with its defaulted names attached, batch ingestion
   keeps its per-row errors, and an unpublished view version is a
