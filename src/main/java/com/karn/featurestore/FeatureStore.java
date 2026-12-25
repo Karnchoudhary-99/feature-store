@@ -576,6 +576,10 @@ public final class FeatureStore {
             computed = feature.definition().type().normalize(
                     feature.name(),
                     feature.transformation().apply(Collections.unmodifiableMap(inputs)));
+            // A computed value outside the declared domain is just as
+            // unusable as an ingested one: unavailable, so assembly
+            // substitutes the default and names it as defaulted.
+            feature.definition().constraints().check(feature.name(), computed);
         } catch (RuntimeException unavailable) {
             return Optional.empty();
         }
