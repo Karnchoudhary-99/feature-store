@@ -59,3 +59,4 @@ curl -s "$BASE/features/txn_count_7d/lineage"; echo
 # deprecated_at), or null when active. Retiring a feature goes
 # through the library or CLI, never an unauthenticated route.
 curl -s "$BASE/features/txn_count_7d"; echo
+curl -s "$BASE/deprecated"; echo
