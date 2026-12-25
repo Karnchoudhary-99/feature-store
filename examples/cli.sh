@@ -48,6 +48,27 @@ cli ingest-batch --store "$STORE" --file "$BATCH" || echo "(exit $? — rejected
 cli freshness --store "$STORE" --at 2026-12-12T00:00:00Z --min-fresh-rate 0.9 \
   || echo "(exit $? — freshness alert)"
 
+# Training-set export: labels joined point-in-time to the pinned
+# view. The Dec 5 row sees plan=free and a fresh txn count (pro only
+# exists from Dec 11); the Dec 21 row sees pro with the txn count
+# stale-defaulted and named; user-99 was never ingested, so every
+# entry defaults — visibly, in defaulted_features.
+TRAIN="$(mktemp --suffix=.csv)"
+cli training-set --store "$STORE" --labels examples/labels.csv \
+  --view churn@v1 --out "$TRAIN" --force
+cat "$TRAIN"
+
+# Distribution over the first half of December, then drift into the
+# second half with a cron-style PSI alert: plan moved free -> pro/team
+# and txn_count_7d has no current observations at all, which alerts
+# as insufficient data instead of reading stable.
+cli distribution --store "$STORE" --view churn@v1 \
+  --from 2026-12-01T00:00:00Z --to 2026-12-11T00:00:00Z
+cli drift --store "$STORE" --view churn@v1 \
+  --baseline-from 2026-12-01T00:00:00Z --baseline-to 2026-12-11T00:00:00Z \
+  --current-from 2026-12-11T00:00:00Z --current-to 2027-01-01T00:00:00Z \
+  --min-psi 0.25 || echo "(exit $? — drift alert)"
+
 # Retention compaction: drop history older than Dec 12, keeping the
 # value each feature held then (the free plan drops behind the pro
 # anchor) — serving at/after Dec 12 is unchanged.

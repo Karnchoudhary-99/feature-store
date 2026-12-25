@@ -57,6 +57,9 @@ public final class FeatureStoreCli {
                 case "serve" -> serve(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
+                case "training-set" -> trainingSet(rest, out);
+                case "distribution" -> distribution(rest, out);
+                case "drift" -> drift(rest, out);
                 case "erase" -> erase(rest, out);
                 case "compact" -> compact(rest, out);
                 case "stats" -> stats(rest, out);
@@ -97,6 +100,29 @@ public final class FeatureStoreCli {
                              [--at instant] [--view churn@v1 | --features a,b]
                              [--min-fresh-rate 0.9]  exit 1 when any feature
                              is below the threshold (cron-friendly alert)
+                  training-set  export a point-in-time training set:
+                             --labels file (--view churn@v1 | --features a,b)
+                             --out file [--format csv|jsonl]
+                             [--labels-format csv|jsonl]
+                             [--label-type auto|numeric|boolean|string]
+                             [--force]  labels are entity_id,event_time,label;
+                             a bad label row refuses the whole export
+                             (dropping it would change the label
+                             distribution); refuses to overwrite --out
+                             without --force; prints a JSON summary
+                             (rows, fully observed, defaulted counts)
+                  distribution  per-feature distribution over a window:
+                             --from instant --to instant
+                             [--view churn@v1 | --features a,b]
+                             window is [from, to); both bounds required,
+                             never defaulted to a window nobody chose
+                  drift      drift between two windows:
+                             --baseline-from --baseline-to
+                             --current-from --current-to (all required)
+                             [--view churn@v1 | --features a,b]
+                             [--min-psi 0.25]  exit 1 when any feature
+                             alerts at the threshold — insufficient
+                             data always alerts, never reads stable
                   erase      erase an entity's values (right to be forgotten):
                              --entity id [--feature name]
                              idempotent — an unknown entity reports
@@ -435,6 +461,275 @@ public final class FeatureStoreCli {
             throw new IllegalArgumentException("--" + flag + " is too large: " + raw);
         }
         return (int) value;
+    }
+
+
+    private static int trainingSet(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "labels", "labels-format", "label-type",
+                        "view", "features", "out", "format"),
+                Set.of("force"));
+        Path path = Path.of(cli.require("store"));
+        Path labels = Path.of(cli.require("labels"));
+        Path output = Path.of(cli.require("out"));
+        if ((cli.get("view") == null) == (cli.get("features") == null)) {
+            throw new IllegalArgumentException(
+                    "give exactly one of --view name@vN or --features a,b,c");
+        }
+        if (!Files.exists(labels)) {
+            throw new IllegalArgumentException("labels file " + labels + " does not exist");
+        }
+        if (Files.exists(output) && !cli.has("force")) {
+            throw new IllegalArgumentException(
+                    "output file " + output + " already exists (use --force to overwrite it)");
+        }
+        String labelsFormat = format(cli.get("labels-format"), labels, "labels-format");
+        String format = format(cli.get("format"), output, "format");
+        LabelFile.LabelType labelType = LabelFile.LabelType.parse(
+                cli.getOrDefault("label-type", "auto"));
+        String text = Files.readString(labels, java.nio.charset.StandardCharsets.UTF_8);
+        List<LabelledExample> examples = labelsFormat.equals("csv")
+                ? LabelFile.parseCsv(text, labelType)
+                : LabelFile.parseJsonl(text, labelType);
+        FeatureStore store = load(path);
+        TrainingSet set;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            set = store.trainingSet(pin[0], Integer.parseInt(pin[1]), examples);
+        } else {
+            set = store.trainingSet(parseNameList(cli.get("features"), "features"), examples);
+        }
+        String rendered = format.equals("csv")
+                ? TrainingSetExport.toCsv(set)
+                : TrainingSetExport.toJsonl(set);
+        writeAtomically(output, rendered);
+        List<String> defaultedCounts = set.featureNames().stream()
+                .map(name -> Json.field(name,
+                        Integer.toString(set.defaultedCounts().get(name))))
+                .toList();
+        List<String> defaultRates = set.featureNames().stream()
+                .map(name -> Json.field(name, Json.value(set.defaultRate(name))))
+                .toList();
+        out.println(Json.object(
+                Json.field("out", Json.string(output.toString())),
+                Json.field("format", Json.string(format)),
+                Json.field("view", set.viewId().isEmpty()
+                        ? "null" : Json.string(set.viewId())),
+                Json.field("features", Json.stringArray(set.featureNames())),
+                Json.field("rows", Integer.toString(set.size())),
+                Json.field("fully_observed_rows",
+                        Integer.toString(set.fullyObservedRows())),
+                Json.field("defaulted_counts",
+                        Json.object(defaultedCounts.toArray(String[]::new))),
+                Json.field("default_rates",
+                        Json.object(defaultRates.toArray(String[]::new)))));
+        return 0;
+    }
+
+    /** csv|jsonl, from the flag or the file extension; never guessed further. */
+    private static String format(String flag, Path file, String flagName) {
+        String format = flag;
+        if (format == null) {
+            String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+            if (name.endsWith(".csv")) {
+                format = "csv";
+            } else if (name.endsWith(".jsonl") || name.endsWith(".ndjson")) {
+                format = "jsonl";
+            } else {
+                throw new IllegalArgumentException(
+                        "cannot tell the format of " + file
+                                + " from its name; pass --" + flagName + " csv or --"
+                                + flagName + " jsonl");
+            }
+        }
+        if (!format.equals("csv") && !format.equals("jsonl")) {
+            throw new IllegalArgumentException(
+                    "unknown format '" + format + "' (expected csv or jsonl)");
+        }
+        return format;
+    }
+
+    /**
+     * Writes via a sibling temp file and an atomic move, so a crash
+     * mid-export never leaves a truncated training set that a job
+     * would happily train on.
+     */
+    private static void writeAtomically(Path output, String content) throws IOException {
+        Path parent = output.toAbsolutePath().getParent();
+        if (parent == null || !Files.isDirectory(parent)) {
+            throw new IllegalArgumentException(
+                    "output directory " + parent + " does not exist");
+        }
+        Path temp = Files.createTempFile(parent, ".training-set-", ".tmp");
+        try {
+            Files.writeString(temp, content, java.nio.charset.StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, output,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(temp, output,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+
+    private static int distribution(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(
+                args, Set.of("store", "from", "to", "view", "features"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        if (cli.get("view") != null && cli.get("features") != null) {
+            throw new IllegalArgumentException("give only one of --view or --features");
+        }
+        Instant from = parseInstant(cli.require("from"), "from");
+        Instant to = parseInstant(cli.require("to"), "to");
+        FeatureStore store = load(path);
+        DistributionReport report;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            report = store.distribution(pin[0], Integer.parseInt(pin[1]), from, to);
+        } else if (cli.get("features") != null) {
+            report = store.distribution(
+                    parseNameList(cli.get("features"), "features"), from, to);
+        } else {
+            report = store.distribution(from, to);
+        }
+        out.println(Json.object(
+                Json.field("from", Json.string(report.from().toString())),
+                Json.field("to", Json.string(report.to().toString())),
+                Json.field("view", report.viewId().isEmpty()
+                        ? "null" : Json.string(report.viewId())),
+                Json.field("empty_features", Json.stringArray(
+                        report.emptyFeatures().stream()
+                                .map(FeatureDistribution::featureName).toList())),
+                Json.field("features", Json.array(report.features().stream()
+                        .map(FeatureStoreCli::distributionJson).toList()))));
+        return 0;
+    }
+
+    private static String distributionJson(FeatureDistribution row) {
+        FeatureDistribution.NumericStats stats = row.numeric();
+        List<String> categories = new java.util.ArrayList<>();
+        row.categoryCounts().forEach((category, count) -> categories.add(Json.field(
+                category, Json.object(
+                        Json.field("count", Integer.toString(count)),
+                        Json.field("share",
+                                Json.value(row.categoryShares().get(category)))))));
+        return Json.object(
+                Json.field("name", Json.string(row.featureName())),
+                Json.field("type", Json.string(
+                        row.type().name().toLowerCase(java.util.Locale.ROOT))),
+                Json.field("derived", Boolean.toString(row.derived())),
+                Json.field("from", Json.string(row.from().toString())),
+                Json.field("to", Json.string(row.to().toString())),
+                Json.field("observations", Integer.toString(row.observations())),
+                Json.field("entities", Integer.toString(row.entities())),
+                Json.field("known_entities", Integer.toString(row.knownEntities())),
+                Json.field("coverage", Json.value(row.coverage())),
+                Json.field("unavailable", Integer.toString(row.unavailable())),
+                Json.field("numeric", stats == null ? "null" : Json.object(
+                        Json.field("min", Json.value(stats.min())),
+                        Json.field("max", Json.value(stats.max())),
+                        Json.field("mean", Json.value(stats.mean())),
+                        Json.field("std_dev", Json.value(stats.stdDev())),
+                        Json.field("median", Json.value(stats.median())),
+                        Json.field("p25", Json.value(stats.p25())),
+                        Json.field("p75", Json.value(stats.p75())),
+                        Json.field("p90", Json.value(stats.p90())))),
+                Json.field("categories",
+                        Json.object(categories.toArray(String[]::new))));
+    }
+
+
+    private static int drift(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "baseline-from", "baseline-to",
+                        "current-from", "current-to", "view", "features", "min-psi"),
+                Set.of());
+        Path path = Path.of(cli.require("store"));
+        if (cli.get("view") != null && cli.get("features") != null) {
+            throw new IllegalArgumentException("give only one of --view or --features");
+        }
+        Instant baselineFrom = parseInstant(cli.require("baseline-from"), "baseline-from");
+        Instant baselineTo = parseInstant(cli.require("baseline-to"), "baseline-to");
+        Instant currentFrom = parseInstant(cli.require("current-from"), "current-from");
+        Instant currentTo = parseInstant(cli.require("current-to"), "current-to");
+        Double minPsi = null;
+        if (cli.get("min-psi") != null) {
+            try {
+                minPsi = Double.parseDouble(cli.get("min-psi"));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "--min-psi needs a non-negative number, got '"
+                                + cli.get("min-psi") + "'");
+            }
+            if (!Double.isFinite(minPsi) || minPsi < 0) {
+                throw new IllegalArgumentException(
+                        "--min-psi must be finite and non-negative, got " + minPsi);
+            }
+        }
+        FeatureStore store = load(path);
+        DriftReport report;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            report = store.drift(pin[0], Integer.parseInt(pin[1]),
+                    baselineFrom, baselineTo, currentFrom, currentTo);
+        } else if (cli.get("features") != null) {
+            report = store.drift(parseNameList(cli.get("features"), "features"),
+                    baselineFrom, baselineTo, currentFrom, currentTo);
+        } else {
+            report = store.drift(baselineFrom, baselineTo, currentFrom, currentTo);
+        }
+        List<String> alerts = minPsi == null
+                ? List.of()
+                : report.alerts(minPsi).stream().map(FeatureDrift::featureName).toList();
+        out.println(Json.object(
+                Json.field("baseline_from", Json.string(report.baselineFrom().toString())),
+                Json.field("baseline_to", Json.string(report.baselineTo().toString())),
+                Json.field("current_from", Json.string(report.currentFrom().toString())),
+                Json.field("current_to", Json.string(report.currentTo().toString())),
+                Json.field("view", report.viewId().isEmpty()
+                        ? "null" : Json.string(report.viewId())),
+                Json.field("min_psi", minPsi == null ? "null" : Json.value(minPsi)),
+                Json.field("healthy", minPsi == null
+                        ? "null" : Boolean.toString(alerts.isEmpty())),
+                Json.field("alerts", Json.stringArray(alerts)),
+                Json.field("drifted", Json.stringArray(report.drifted().stream()
+                        .map(FeatureDrift::featureName).toList())),
+                Json.field("insufficient_data", Json.stringArray(
+                        report.insufficientData().stream()
+                                .map(FeatureDrift::featureName).toList())),
+                Json.field("features", Json.array(report.features().stream()
+                        .map(FeatureStoreCli::driftJson).toList()))));
+        return alerts.isEmpty() ? 0 : 1;
+    }
+
+    private static String driftJson(FeatureDrift row) {
+        return Json.object(
+                Json.field("name", Json.string(row.featureName())),
+                Json.field("type", Json.string(
+                        row.type().name().toLowerCase(java.util.Locale.ROOT))),
+                Json.field("derived", Boolean.toString(row.derived())),
+                Json.field("status", Json.string(
+                        row.status().name().toLowerCase(java.util.Locale.ROOT))),
+                Json.field("psi", Json.value(row.psi())),
+                Json.field("ks_statistic", Json.value(row.ksStatistic())),
+                Json.field("total_variation", Json.value(row.totalVariation())),
+                Json.field("mean_shift", Json.value(row.meanShift())),
+                Json.field("standardized_mean_shift",
+                        Json.value(row.standardizedMeanShift())),
+                Json.field("median_shift", Json.value(row.medianShift())),
+                Json.field("new_categories", Json.stringArray(row.newCategories())),
+                Json.field("disappeared_categories",
+                        Json.stringArray(row.disappearedCategories())),
+                Json.field("largest_share_shift_category",
+                        Json.value(row.largestShareShiftCategory())),
+                Json.field("largest_share_shift", Json.value(row.largestShareShift())),
+                Json.field("baseline", distributionJson(row.baseline())),
+                Json.field("current", distributionJson(row.current())));
     }
 
     private static int erase(String[] args, PrintStream out) throws IOException {

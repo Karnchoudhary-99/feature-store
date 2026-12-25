@@ -30,6 +30,9 @@ All commands take `--store <path>` (flags accept `--name value` and
 | `ingest-batch` | `--file path [--format csv\|jsonl]` | Ingest a batch file (format from the extension when omitted). Good rows land and are saved even when neighbours are bad; rejected rows come back with line numbers. |
 | `serve` | `--entity (--features a,b,c \| --view churn@v1) [--at instant]` | Serve a vector. `--at` reads point-in-time (a training row, reproducible from the shell); default is now. Defaulted entries — missing or stale — are named in `defaulted`, never hidden. An unknown entity defaults visibly; an unpublished pin is an error. |
 | `freshness` | `[--at instant] [--view churn@v1 \| --features a,b] [--min-fresh-rate 0.9]` | Per-feature fresh/stale/missing/unavailable buckets and fresh rate. With `--min-fresh-rate`, features below the threshold are listed in `alerts`. |
+| `training-set` | `--labels file (--view churn@v1 \| --features a,b) --out file [--format csv\|jsonl] [--labels-format csv\|jsonl] [--label-type auto\|numeric\|boolean\|string] [--force]` | Export a point-in-time training set (see below). Prints a JSON summary; the store is read, never mutated. |
+| `distribution` | `--from instant --to instant [--view churn@v1 \| --features a,b]` | Per-feature distribution over `[from, to)`: observations, coverage, numeric summary or category counts/shares; `empty_features` names features with no observation. Both bounds required. |
+| `drift` | `--baseline-from --baseline-to --current-from --current-to [--view churn@v1 \| --features a,b] [--min-psi 0.25]` | Drift between two windows (PSI, KS/shift or total variation, nested baseline/current distributions). All four bounds required. With `--min-psi`, alerting features are listed in `alerts`. |
 | `erase` | `--entity id [--feature name]` | Erase an entity's values (right to be forgotten), or one feature's history for it. Idempotent: an unknown entity reports `existed:false` and still exits 0. See [lifecycle.md](lifecycle.md). |
 | `compact` | `--before instant [--feature name]` | Retention compaction: drop history older than the cutoff, keeping the value held at the cutoff. `--before` is required, never silently "now". See [lifecycle.md](lifecycle.md). |
 | `stats` | | Snapshot counts: features, derived, views, values, entities. |
@@ -38,8 +41,10 @@ All commands take `--store <path>` (flags accept `--name value` and
 
 - `0` — success.
 - `1` — an operational signal a script should notice: batch rows were
-  rejected (the good rows were still saved), or a feature's fresh
-  rate is below `--min-fresh-rate`. This is the cron alert path:
+  rejected (the good rows were still saved), a feature's fresh
+  rate is below `--min-fresh-rate`, or a feature alerts at
+  `--min-psi` (insufficient data always alerts — an empty window
+  never reads stable). This is the cron alert path:
 
   ```bash
   gradle cli --args="freshness --store store.jsonl --min-fresh-rate 0.9" \
@@ -53,6 +58,36 @@ All commands take `--store <path>` (flags accept `--name value` and
 
 An empty store reads 0% fresh, so the freshness alert fires on a
 store with no data instead of reporting healthy.
+
+## Training-set export
+
+The labels file is CSV with header `entity_id,event_time,label`
+(any column order) or JSONL objects with exactly those keys;
+`event_time` is an ISO-8601 instant or epoch seconds — the leakage
+boundary each row is read as of. Formats come from the file
+extensions, or `--labels-format` / `--format` when the names do not
+say. The export itself is the library export: same columns, and
+`defaulted_features` keeps naming substituted entries.
+
+Two refusals are deliberate:
+
+- **A bad label row refuses the whole export**, naming every bad
+  row by line. Batch ingestion keeps good rows because a backfill
+  can be replayed; dropping bad label rows would silently change
+  the label distribution, so nothing is written until the file is
+  fixed whole.
+- **`--out` is not overwritten without `--force`**, and the write
+  goes through a sibling temp file plus an atomic move, so a crash
+  never leaves a truncated set for a training job to pick up.
+
+Label typing defaults to `auto`: JSONL labels keep their native
+type; CSV labels read as boolean (`true`/`false`), then finite
+number, then string. Pin `--label-type string` (or `numeric` /
+`boolean`) when a category looks numeric — `007` the class is not
+7 the number, and the CLI will not guess once told. A blank label
+is always an error. Stdout summarises the export as JSON: view,
+rows, fully-observed rows, and per-feature defaulted counts/rates —
+how much of the set is real, before the model finds out.
 
 ## Derived features
 
@@ -68,5 +103,7 @@ serve raw features from the shell; keep derived definitions in code.
 [examples/cli.sh](../examples/cli.sh) runs the whole flow against a
 throwaway store: init, register, publish `churn@v1`, ingest, serve
 the pinned view (one entry stale and named as defaulted), batch
-ingest with a reported bad row, a freshness alert, retention
-compaction keeping the cutoff anchor, and an idempotent erasure.
+ingest with a reported bad row, a freshness alert, a training-set
+export from [examples/labels.csv](../examples/labels.csv), a
+distribution report, a drift alert, retention compaction keeping
+the cutoff anchor, and an idempotent erasure.

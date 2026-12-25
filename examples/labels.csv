@@ -1,0 +1,4 @@
+entity_id,event_time,label
+user-42,2026-12-05T00:00:00Z,false
+user-42,2026-12-21T00:00:00Z,true
+user-99,2026-12-05T00:00:00Z,true
