@@ -229,9 +229,29 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                 Json.field("default", Json.value(def.defaultValue())),
                 Json.field("ttl_seconds", def.ttl() == null
                         ? "null" : Json.value(def.ttl().toSeconds())),
-                Json.field("derived", Json.value(store.isDerived(name)))));
+                Json.field("derived", Json.value(store.isDerived(name))),
+                Json.field("constraints", constraintsJson(def.constraints()))));
         store.derivedFeature(name).ifPresent(derived -> fields.add(
                 Json.field("inputs", Json.stringArray(derived.inputs()))));
+        return Json.object(fields.toArray(new String[0]));
+    }
+
+    /** Declared value domain as JSON: null when unconstrained. */
+    private static String constraintsJson(ValueConstraints constraints) {
+        if (constraints.isEmpty()) {
+            return "null";
+        }
+        List<String> fields = new ArrayList<>();
+        if (constraints.min() != null) {
+            fields.add(Json.field("min", Json.value(constraints.min())));
+        }
+        if (constraints.max() != null) {
+            fields.add(Json.field("max", Json.value(constraints.max())));
+        }
+        if (!constraints.allowedValues().isEmpty()) {
+            fields.add(Json.field("allowed",
+                    Json.stringArray(constraints.allowedValues())));
+        }
         return Json.object(fields.toArray(new String[0]));
     }
 
