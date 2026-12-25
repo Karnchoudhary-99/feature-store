@@ -398,7 +398,9 @@ public final class FeatureStore {
      * {@code value} at {@code eventTime}. The value is type-checked
      * and checked against the definition's declared value
      * constraints; an out-of-domain value is rejected and nothing
-     * is recorded.
+     * is recorded. A deprecated feature refuses ingestion outright
+     * (its history stays readable) — batch ingestion reports that
+     * as a per-row error like any other rejection.
      */
     public void ingest(String entityId, String featureName, Object value, Instant eventTime) {
         Objects.requireNonNull(entityId, "entityId");
@@ -412,6 +414,16 @@ public final class FeatureStore {
                     "feature '" + featureName + "' is derived from "
                             + derived.get(featureName).inputs()
                             + " and cannot be ingested; ingest its inputs instead");
+        }
+        FeatureDeprecation deprecation = deprecations.get(featureName);
+        if (deprecation != null) {
+            // Retirement stops new data, not old reads: history and
+            // serving are untouched, but a pipeline still writing a
+            // deprecated feature is told loudly, per row in a batch,
+            // instead of feeding a feature nobody should depend on.
+            throw new IllegalArgumentException(
+                    "feature '" + featureName + "' is deprecated ("
+                            + deprecation.summary() + "); ingestion refused");
         }
         Object normalized = def.type().normalize(featureName, value);
         // Declared domain is part of the definition: an out-of-domain
