@@ -79,6 +79,13 @@ future one).
       event time, so point-in-time reads and TTL staleness at/after
       the cutoff stay exactly correct; library + CLI, deliberately
       no unauthenticated HTTP delete
+- [x] Value validation: a definition can declare its value domain
+      (numeric range or categorical allowed set, default must satisfy
+      it) and every entry point enforces it — single ingest rejects
+      and records nothing, batch rows are reported per line, a
+      derived result outside its domain defaults visibly, snapshots
+      carry the domain (pre-constraint snapshots load unchanged), and
+      CLI (`--min`/`--max`/`--allowed`) and HTTP discovery expose it
 - [x] Training-set export, distribution and drift from the CLI,
       completing the shell surface the library and HTTP layers
       already expose: labels CSV/JSONL joined point-in-time to a
@@ -91,14 +98,15 @@ future one).
 ## Quick start
 
 ```bash
-gradle test   # 253 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 278 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
               # CLI args/init/register/view/ingest/serve/batch/freshness/errors,
               # entity/per-feature erasure, compaction anchor/TTL/idempotence,
               # CLI erase/compact, labels typing/all-or-nothing, CLI
-              # training-set export/refusals, CLI distribution/drift/PSI alert
+              # training-set export/refusals, CLI distribution/drift/PSI alert,
+              # value constraints domain/ingest/derived/snapshot/CLI/HTTP
 gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness/
               # training-set/distribution/drift/erase/compact
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
@@ -129,7 +137,9 @@ with curl examples in [examples/http.sh](examples/http.sh); the
 snapshot CLI commands and exit codes are in [docs/cli.md](docs/cli.md),
 with a runnable walkthrough in [examples/cli.sh](examples/cli.sh);
 erasure and retention-compaction semantics are in
-[docs/lifecycle.md](docs/lifecycle.md).
+[docs/lifecycle.md](docs/lifecycle.md); declared value domains and
+where they are enforced are in
+[docs/validation.md](docs/validation.md).
 
 ## Design notes
 
@@ -175,6 +185,11 @@ erasure and retention-compaction semantics are in
   bad label rows would silently change the label distribution, so
   the export refuses whole and names every bad row — and it will
   not overwrite its output without `--force`.
+- A declared value domain is part of the definition, so it is
+  enforced at every entry point by construction: an out-of-domain
+  value is rejected at ingest, reported per row in a batch, and a
+  derived result outside its domain defaults visibly — bad data
+  never reaches a model looking real.
 - The HTTP layer adds no second semantics: a served vector is the
   library vector with its defaulted names attached, batch ingestion
   keeps its per-row errors, and an unpublished view version is a

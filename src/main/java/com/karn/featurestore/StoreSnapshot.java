@@ -27,6 +27,8 @@ import java.util.TreeSet;
  * <pre>
  * {"kind":"header","format":"feature-store-snapshot","version":1}
  * {"kind":"feature","name":"plan","type":"CATEGORICAL","default":"free","ttl":null}
+ * {"kind":"feature","name":"score","type":"NUMERIC","default":0,"ttl":null,"min":0,"max":1}
+ * {"kind":"feature","name":"tier","type":"CATEGORICAL","default":"free","ttl":null,"allowed":"free\npro"}
  * {"kind":"derived","name":"avg_txn_value","type":"NUMERIC","default":0,"ttl":null,"inputs":"spend_7d,txn_count_7d"}
  * {"kind":"view","name":"churn","version":1,"features":"plan,is_active","description":"…"}
  * {"kind":"value","entity_id":"user-42","feature":"plan","value":"pro","event_time":"2026-12-11T00:00:00Z"}
@@ -46,6 +48,13 @@ import java.util.TreeSet;
  * its inputs; restoring asks the caller to supply the transformations
  * again by name, and refuses — naming what is missing — rather than
  * inventing a computation or silently dropping the feature.
+ *
+ * <p>Declared value constraints ride along as optional
+ * {@code min}/{@code max} (numeric) or {@code allowed} (categorical,
+ * newline-joined — the format stays flat) fields, written only when
+ * a feature declares them, so snapshots taken before constraints
+ * existed load unchanged and unconstrained features keep their exact
+ * old shape.
  */
 public final class StoreSnapshot {
 
@@ -89,23 +98,19 @@ public final class StoreSnapshot {
 
         for (String name : store.featureNames()) {
             FeatureDef def = store.definition(name).orElseThrow();
+            List<String> fields = new ArrayList<>(List.of(
+                    Json.field("kind", Json.string(store.isDerived(name) ? "derived" : "feature")),
+                    Json.field("name", Json.string(def.name())),
+                    Json.field("type", Json.string(def.type().name())),
+                    Json.field("default", Json.value(def.defaultValue())),
+                    Json.field("ttl", ttl(def))));
+            fields.addAll(constraintFields(def));
             if (store.isDerived(name)) {
                 DerivedFeature derived = store.derivedFeature(name).orElseThrow();
-                lines.add(Json.object(
-                        Json.field("kind", Json.string("derived")),
-                        Json.field("name", Json.string(def.name())),
-                        Json.field("type", Json.string(def.type().name())),
-                        Json.field("default", Json.value(def.defaultValue())),
-                        Json.field("ttl", ttl(def)),
-                        Json.field("inputs", Json.string(String.join(",", derived.inputs())))));
-            } else {
-                lines.add(Json.object(
-                        Json.field("kind", Json.string("feature")),
-                        Json.field("name", Json.string(def.name())),
-                        Json.field("type", Json.string(def.type().name())),
-                        Json.field("default", Json.value(def.defaultValue())),
-                        Json.field("ttl", ttl(def))));
+                fields.add(Json.field("inputs",
+                        Json.string(String.join(",", derived.inputs()))));
             }
+            lines.add(Json.object(fields.toArray(new String[0])));
         }
 
         for (String viewName : store.viewNames()) {
@@ -343,11 +348,32 @@ public final class StoreSnapshot {
         return load(path, Map.of());
     }
 
+    /** Optional constraint fields, only for features that declare them. */
+    private static List<String> constraintFields(FeatureDef def) {
+        ValueConstraints constraints = def.constraints();
+        List<String> fields = new ArrayList<>();
+        if (constraints.min() != null) {
+            fields.add(Json.field("min", Json.value(constraints.min())));
+        }
+        if (constraints.max() != null) {
+            fields.add(Json.field("max", Json.value(constraints.max())));
+        }
+        if (!constraints.allowedValues().isEmpty()) {
+            fields.add(Json.field("allowed",
+                    Json.string(String.join("\n", constraints.allowedValues()))));
+        }
+        return fields;
+    }
+
     private static FeatureDef definition(Map<String, Object> row, boolean derived, int lineNo) {
         if (derived) {
-            requireKeys(row, lineNo, "kind", "name", "type", "default", "ttl", "inputs");
+            requireKeysWithOptional(row, lineNo,
+                    Set.of("kind", "name", "type", "default", "ttl", "inputs"),
+                    Set.of("min", "max", "allowed"));
         } else {
-            requireKeys(row, lineNo, "kind", "name", "type", "default", "ttl");
+            requireKeysWithOptional(row, lineNo,
+                    Set.of("kind", "name", "type", "default", "ttl"),
+                    Set.of("min", "max", "allowed"));
         }
         String name = stringField(row, "name", lineNo);
         FeatureType type;
@@ -370,7 +396,55 @@ public final class StoreSnapshot {
                 throw corrupt(lineNo, "feature '" + name + "': unparseable ttl '" + ttlText + "'");
             }
         }
-        return new FeatureDef(name, type, row.get("default"), ttl);
+        ValueConstraints constraints = constraints(row, name, lineNo);
+        try {
+            return new FeatureDef(name, type, row.get("default"), ttl, constraints);
+        } catch (IllegalArgumentException e) {
+            throw corrupt(lineNo, e.getMessage());
+        }
+    }
+
+    private static ValueConstraints constraints(
+            Map<String, Object> row, String name, int lineNo) {
+        Double min = boundField(row, "min", name, lineNo);
+        Double max = boundField(row, "max", name, lineNo);
+        Set<String> allowed = Set.of();
+        if (row.containsKey("allowed")) {
+            String text = stringField(row, "allowed", lineNo);
+            if (text.isEmpty()) {
+                throw corrupt(lineNo, "feature '" + name
+                        + "': allowed must name at least one value");
+            }
+            allowed = Set.of(text.split("\n", -1));
+        }
+        try {
+            return new ValueConstraints(min, max, allowed);
+        } catch (IllegalArgumentException e) {
+            throw corrupt(lineNo, "feature '" + name + "': " + e.getMessage());
+        }
+    }
+
+    private static Double boundField(
+            Map<String, Object> row, String field, String name, int lineNo) {
+        if (!row.containsKey(field)) {
+            return null;
+        }
+        if (row.get(field) instanceof Double value && Double.isFinite(value)) {
+            return value;
+        }
+        throw corrupt(lineNo, "feature '" + name + "': " + field
+                + " must be a finite number, got " + row.get(field));
+    }
+
+    private static void requireKeysWithOptional(
+            Map<String, Object> row, int lineNo, Set<String> required, Set<String> optional) {
+        Set<String> allowed = new HashSet<>(required);
+        allowed.addAll(optional);
+        if (!row.keySet().containsAll(required) || !allowed.containsAll(row.keySet())) {
+            throw corrupt(lineNo, "expected the fields " + new TreeSet<>(required)
+                    + " plus optionally " + new TreeSet<>(optional)
+                    + ", got " + new TreeSet<>(row.keySet()));
+        }
     }
 
     private static void requirePhase(int phase, int expected, String kind, int lineNo) {

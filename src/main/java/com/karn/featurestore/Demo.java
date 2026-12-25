@@ -19,8 +19,12 @@ public final class Demo {
     public static void main(String[] args) {
         Instant dec1 = Instant.parse("2026-12-01T00:00:00Z");
         FeatureStore store = new FeatureStore();
-        store.register(new FeatureDef("txn_count_7d", FeatureType.NUMERIC, 0, Duration.ofDays(7)));
-        store.register(new FeatureDef("plan", FeatureType.CATEGORICAL, "free"));
+        // Declared value domains: a negative transaction count or an
+        // unlisted plan is rejected at ingest, never served.
+        store.register(new FeatureDef("txn_count_7d", FeatureType.NUMERIC, 0,
+                Duration.ofDays(7), ValueConstraints.atLeast(0)));
+        store.register(new FeatureDef("plan", FeatureType.CATEGORICAL, "free",
+                ValueConstraints.allowed("free", "pro", "team")));
         store.register(new FeatureDef("is_active", FeatureType.BOOLEAN, false));
         store.register(new FeatureDef("spend_7d", FeatureType.NUMERIC, 0, Duration.ofDays(7)));
         // Derived, never ingested: computed from its inputs at read
@@ -71,12 +75,14 @@ public final class Demo {
         pinned.values().forEach((name, value) -> System.out.println(
                 "  " + name + " = " + value + (pinned.wasDefaulted(name) ? "  (default)" : "")));
 
-        // A backfill arrives as CSV; one row is bad and is reported,
-        // not fatal — the good rows around it still land.
+        // A backfill arrives as CSV; bad rows — wrong type, and a plan
+        // outside the declared domain — are reported, not fatal. The
+        // good rows around them still land.
         BatchIngestResult batch = store.ingestCsv("""
                 entity_id,feature,value,event_time
                 user-43,plan,free,2026-12-01T00:00:00Z
                 user-43,txn_count_7d,many,2026-12-03T00:00:00Z
+                user-43,plan,enterprise,2026-12-03T00:00:00Z
                 user-43,is_active,true,2026-12-03T00:00:00Z
                 """);
         System.out.println("CSV backfill: " + batch.summary());

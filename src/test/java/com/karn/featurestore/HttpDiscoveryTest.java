@@ -28,7 +28,7 @@ class HttpDiscoveryTest {
 
             FeatureStoreHttpServer.Response derived = http.get("/features/avg_txn_value");
             assertEquals(200, derived.status());
-            assertTrue(derived.json().contains("\"derived\":true,"
+            assertTrue(derived.json().contains("\"derived\":true,\"constraints\":null,"
                     + "\"inputs\":[\"spend_7d\",\"txn_count_7d\"]"));
         }
     }

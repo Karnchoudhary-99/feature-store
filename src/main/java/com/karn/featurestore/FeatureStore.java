@@ -205,7 +205,9 @@ public final class FeatureStore {
     /**
      * Records that {@code entityId}'s {@code featureName} became
      * {@code value} at {@code eventTime}. The value is type-checked
-     * against the registered definition.
+     * and checked against the definition's declared value
+     * constraints; an out-of-domain value is rejected and nothing
+     * is recorded.
      */
     public void ingest(String entityId, String featureName, Object value, Instant eventTime) {
         Objects.requireNonNull(entityId, "entityId");
@@ -221,6 +223,10 @@ public final class FeatureStore {
                             + " and cannot be ingested; ingest its inputs instead");
         }
         Object normalized = def.type().normalize(featureName, value);
+        // Declared domain is part of the definition: an out-of-domain
+        // value is rejected here, so batch ingestion reports it as a
+        // per-row error and it never reaches serving or training.
+        def.constraints().check(featureName, normalized);
         history.computeIfAbsent(entityId, id -> new LinkedHashMap<>())
                 .computeIfAbsent(featureName, name -> new TreeMap<>())
                 .put(eventTime, normalized);
@@ -570,6 +576,10 @@ public final class FeatureStore {
             computed = feature.definition().type().normalize(
                     feature.name(),
                     feature.transformation().apply(Collections.unmodifiableMap(inputs)));
+            // A computed value outside the declared domain is just as
+            // unusable as an ingested one: unavailable, so assembly
+            // substitutes the default and names it as defaulted.
+            feature.definition().constraints().check(feature.name(), computed);
         } catch (RuntimeException unavailable) {
             return Optional.empty();
         }

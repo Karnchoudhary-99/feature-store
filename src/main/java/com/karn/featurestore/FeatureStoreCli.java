@@ -82,6 +82,10 @@ public final class FeatureStoreCli {
                   init       create an empty store snapshot (--force overwrites)
                   register   register a feature: --name --type --default
                              [--ttl-days N | --ttl-hours N | --ttl-minutes N]
+                             [--min N] [--max N]        numeric domain
+                             [--allowed a,b,c]          categorical domain
+                             values outside the declared domain are
+                             rejected at ingest, never served
                   features   list registered features as JSON
                   view       publish a view version: --name --version
                              --features a,b,c [--description text]
@@ -161,21 +165,24 @@ public final class FeatureStoreCli {
         CliArgs cli = CliArgs.parse(
                 args,
                 Set.of("store", "name", "type", "default",
-                        "ttl-days", "ttl-hours", "ttl-minutes"),
+                        "ttl-days", "ttl-hours", "ttl-minutes",
+                        "min", "max", "allowed"),
                 Set.of());
         Path path = Path.of(cli.require("store"));
         String name = cli.require("name");
         FeatureType type = parseType(cli.require("type"));
         Object defaultValue = parseValue(type, cli.require("default"), name);
         Duration ttl = parseTtl(cli);
+        ValueConstraints constraints = parseConstraints(cli, name);
         FeatureStore store = load(path);
-        store.register(new FeatureDef(name, type, defaultValue, ttl));
+        store.register(new FeatureDef(name, type, defaultValue, ttl, constraints));
         StoreSnapshot.save(store, path);
         out.println(Json.object(
                 Json.field("registered", Json.string(name)),
                 Json.field("type", Json.string(type.name().toLowerCase(java.util.Locale.ROOT))),
                 Json.field("default", Json.value(defaultValue)),
-                Json.field("ttl", ttl == null ? "null" : Json.string(ttl.toString()))));
+                Json.field("ttl", ttl == null ? "null" : Json.string(ttl.toString())),
+                Json.field("constraints", constraintsJson(constraints))));
         return 0;
     }
 
@@ -808,7 +815,61 @@ public final class FeatureStoreCli {
                 Json.field("default", Json.value(def.defaultValue())),
                 Json.field("ttl", def.ttl() == null ? "null" : Json.string(def.ttl().toString())),
                 Json.field("derived", Boolean.toString(derived)),
-                Json.field("inputs", inputs));
+                Json.field("inputs", inputs),
+                Json.field("constraints", constraintsJson(def.constraints())));
+    }
+
+    /** --min/--max (numeric) or --allowed a,b,c (categorical), never both. */
+    private static ValueConstraints parseConstraints(CliArgs cli, String name) {
+        String min = cli.get("min");
+        String max = cli.get("max");
+        String allowed = cli.get("allowed");
+        if (allowed != null && (min != null || max != null)) {
+            throw new IllegalArgumentException(
+                    "feature '" + name + "': use --allowed or --min/--max, not both");
+        }
+        if (allowed != null) {
+            return ValueConstraints.allowed(parseNameList(allowed, "allowed"));
+        }
+        if (min == null && max == null) {
+            return ValueConstraints.none();
+        }
+        return ValueConstraints.range(
+                min == null ? null : parseBound(min, "min", name),
+                max == null ? null : parseBound(max, "max", name));
+    }
+
+    private static double parseBound(String raw, String flag, String name) {
+        try {
+            double value = Double.parseDouble(raw);
+            if (!Double.isFinite(value)) {
+                throw new NumberFormatException("not finite");
+            }
+            return value;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "feature '" + name + "': --" + flag
+                            + " must be a finite number, got '" + raw + "'");
+        }
+    }
+
+    /** Constraints as JSON: null when unconstrained, else the declared domain. */
+    private static String constraintsJson(ValueConstraints constraints) {
+        if (constraints.isEmpty()) {
+            return "null";
+        }
+        List<String> fields = new java.util.ArrayList<>();
+        if (constraints.min() != null) {
+            fields.add(Json.field("min", Json.value(constraints.min())));
+        }
+        if (constraints.max() != null) {
+            fields.add(Json.field("max", Json.value(constraints.max())));
+        }
+        if (!constraints.allowedValues().isEmpty()) {
+            fields.add(Json.field("allowed",
+                    Json.stringArray(constraints.allowedValues())));
+        }
+        return Json.object(fields.toArray(new String[0]));
     }
 
     private static String statsJson(SnapshotStats stats) {

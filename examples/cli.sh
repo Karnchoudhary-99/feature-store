@@ -10,8 +10,12 @@ STORE="$(mktemp -d)/store.jsonl"
 cli() { java -cp "$CP" com.karn.featurestore.FeatureStoreCli "$@"; }
 
 cli init --store "$STORE"
-cli register --store "$STORE" --name plan --type categorical --default free
-cli register --store "$STORE" --name txn_count_7d --type numeric --default 0 --ttl-days 7
+# Declared value domains: an unlisted plan or a negative count is
+# rejected at ingest, never served.
+cli register --store "$STORE" --name plan --type categorical --default free \
+  --allowed free,pro,team
+cli register --store "$STORE" --name txn_count_7d --type numeric --default 0 --ttl-days 7 \
+  --min 0
 cli view --store "$STORE" --name churn --version 1 \
   --features plan,txn_count_7d \
   --description "features the churn model was trained on"
