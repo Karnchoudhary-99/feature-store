@@ -71,6 +71,26 @@ class HttpDeprecationTest {
     }
 
     @Test
+    void deprecatedRouteIsTheRetirementChecklist() throws Exception {
+        try (HttpTestSupport http = http()) {
+            // churn@v2 names txn_count_7d; avg_txn_value reads it too.
+            FeatureStoreHttpServer.Response checklist = http.get("/deprecated");
+            assertEquals(200, checklist.status());
+            assertTrue(checklist.json().contains("\"still_in_use\":true"),
+                    checklist.json());
+            assertTrue(checklist.json().contains("\"id\":\"churn@v2\""),
+                    checklist.json());
+            assertTrue(checklist.json().contains("\"replacement\":\"txn_count_28d\""),
+                    checklist.json());
+        }
+        try (HttpTestSupport http = new HttpTestSupport()) {
+            FeatureStoreHttpServer.Response empty = http.get("/deprecated");
+            assertEquals(200, empty.status());
+            assertEquals("{\"deprecated\":[]}", empty.json());
+        }
+    }
+
+    @Test
     void pinnedViewStillServesTheDeprecatedFeature() throws Exception {
         try (HttpTestSupport http = http()) {
             // churn@v2 names txn_count_7d; user-42's value is 12 from

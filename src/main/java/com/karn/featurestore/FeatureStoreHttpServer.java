@@ -164,6 +164,9 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         } else if (!path.isEmpty() && path.get(0).equals("features")) {
             requireMethod(method, "GET", "/features");
             return features(path);
+        } else if (path.equals(List.of("deprecated"))) {
+            requireMethod(method, "GET", "/deprecated");
+            return new Response(200, DeprecationJson.renderUsageList(store.deprecatedUsage()));
         } else if (!path.isEmpty() && path.get(0).equals("views")) {
             requireMethod(method, "GET", "/views");
             return views(path);
