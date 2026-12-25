@@ -85,4 +85,8 @@ cli serve --store "$STORE" --entity user-42 --view churn@v1 \
 cli erase --store "$STORE" --entity user-7
 cli erase --store "$STORE" --entity user-7
 
+# Lineage: which view versions a change to txn_count_7d affects
+# (dependents are empty in a snapshot — derived features are code).
+cli lineage --store "$STORE" --feature txn_count_7d
+
 cli stats --store "$STORE"

@@ -48,3 +48,8 @@ curl -s -X POST "$BASE/ingest/batch?format=jsonl" -H 'Content-Type: application/
   --data-binary @examples/batch.jsonl; echo
 curl -s -X POST "$BASE/ingest/batch?format=csv" -H 'Content-Type: text/csv' \
   --data-binary @examples/batch.csv; echo
+
+# Lineage: what avg_txn_value reads, and what a change to the raw
+# txn_count_7d would touch downstream.
+curl -s "$BASE/features/avg_txn_value/lineage"; echo
+curl -s "$BASE/features/txn_count_7d/lineage"; echo
