@@ -79,20 +79,28 @@ future one).
       event time, so point-in-time reads and TTL staleness at/after
       the cutoff stay exactly correct; library + CLI, deliberately
       no unauthenticated HTTP delete
-- [ ] Training-set export and drift report from the CLI, completing
-      the shell surface the library and HTTP layers already expose
+- [x] Training-set export, distribution and drift from the CLI,
+      completing the shell surface the library and HTTP layers
+      already expose: labels CSV/JSONL joined point-in-time to a
+      pinned view (all-or-nothing — a bad label row refuses the
+      whole export, label typing pinnable so `007` the class is
+      never guessed into 7), atomic no-overwrite output with a JSON
+      defaulted summary, and drift with a `--min-psi` cron alert
+      where insufficient data always alerts
 
 ## Quick start
 
 ```bash
-gradle test   # 226 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 253 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
               # CLI args/init/register/view/ingest/serve/batch/freshness/errors,
               # entity/per-feature erasure, compaction anchor/TTL/idempotence,
-              # CLI erase/compact
-gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness/erase/compact
+              # CLI erase/compact, labels typing/all-or-nothing, CLI
+              # training-set export/refusals, CLI distribution/drift/PSI alert
+gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness/
+              # training-set/distribution/drift/erase/compact
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
@@ -163,6 +171,10 @@ erasure and retention-compaction semantics are in
   batch rejects and freshness alerts exit 1 for cron, and a snapshot
   with derived features refuses to open there — transformations are
   code, and the error says so instead of dropping them.
+- A labels file is all-or-nothing, unlike a batch ingest: dropping
+  bad label rows would silently change the label distribution, so
+  the export refuses whole and names every bad row — and it will
+  not overwrite its output without `--force`.
 - The HTTP layer adds no second semantics: a served vector is the
   library vector with its defaulted names attached, batch ingestion
   keeps its per-row errors, and an unpublished view version is a
