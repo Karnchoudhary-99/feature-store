@@ -108,4 +108,74 @@ class LineageTest {
         assertThrows(UnsupportedOperationException.class,
                 () -> lineage.directInputs().clear());
     }
+
+    @Test
+    void directAndTransitiveDependentsInRegistrationOrder() {
+        FeatureLineage spend = store.lineage("spend_7d");
+        assertEquals(List.of("avg_txn_value", "log_spend"), spend.directDependents());
+        assertEquals(
+                List.of("avg_txn_value", "log_spend", "value_score", "is_high_value"),
+                spend.transitiveDependents());
+        assertTrue(spend.hasDependents());
+
+        FeatureLineage avg = store.lineage("avg_txn_value");
+        assertEquals(List.of("value_score", "is_high_value"), avg.directDependents());
+        assertEquals(avg.directDependents(), avg.transitiveDependents());
+    }
+
+    @Test
+    void leafFeaturesHaveNoDependents() {
+        assertFalse(store.lineage("value_score").hasDependents());
+        assertEquals(List.of(), store.lineage("plan").transitiveDependents());
+        assertEquals(List.of(), store.lineage("tenure_days").directDependents());
+    }
+
+    @Test
+    void directViewsNameOnlyVersionsListingTheFeatureItself() {
+        assertEquals(List.of("churn@v1", "churn@v2"),
+                store.lineage("avg_txn_value").directViews().stream()
+                        .map(FeatureLineage.ViewUse::id).toList());
+        assertEquals(List.of(),
+                store.lineage("spend_7d").directViews(),
+                "no view names spend_7d itself");
+        assertEquals(List.of("risk@v1"),
+                store.lineage("tenure_days").directViews().stream()
+                        .map(FeatureLineage.ViewUse::id).toList());
+    }
+
+    @Test
+    void affectedViewsFollowImpactThroughDerivedFeatures() {
+        FeatureLineage spend = store.lineage("spend_7d");
+        assertEquals(List.of("churn@v1", "churn@v2", "risk@v1"),
+                spend.affectedViewIds(),
+                "every pinned view downstream of spend_7d, publication order");
+        assertTrue(spend.hasAffectedViews());
+        // The via features say how the impact arrives, in view order.
+        assertEquals(List.of("avg_txn_value"),
+                spend.affectedViews().get(0).viaFeatures());
+        assertEquals(List.of("avg_txn_value", "value_score"),
+                spend.affectedViews().get(1).viaFeatures());
+        assertEquals(List.of("is_high_value"),
+                spend.affectedViews().get(2).viaFeatures());
+    }
+
+    @Test
+    void unaffectedFeatureReportsNoAffectedViews() {
+        FeatureStore lonely = new FeatureStore();
+        lonely.register(new FeatureDef("unused", FeatureType.NUMERIC, 0));
+        FeatureLineage lineage = lonely.lineage("unused");
+        assertFalse(lineage.hasAffectedViews());
+        assertEquals(List.of(), lineage.affectedViewIds());
+        assertFalse(lineage.hasDependents());
+    }
+
+    @Test
+    void lineageIgnoresHistorySoErasureCannotRewriteIt() {
+        store.ingest("u1", "spend_7d", 120,
+                java.time.Instant.parse("2026-12-01T00:00:00Z"));
+        FeatureLineage before = store.lineage("spend_7d");
+        store.eraseEntity("u1");
+        assertEquals(before, store.lineage("spend_7d"),
+                "lineage is a function of the registry, not the data");
+    }
 }
