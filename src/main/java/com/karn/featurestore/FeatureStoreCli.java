@@ -59,6 +59,7 @@ public final class FeatureStoreCli {
                 case "freshness" -> freshness(rest, out);
                 case "training-set" -> trainingSet(rest, out);
                 case "distribution" -> distribution(rest, out);
+                case "drift" -> drift(rest, out);
                 case "erase" -> erase(rest, out);
                 case "compact" -> compact(rest, out);
                 case "stats" -> stats(rest, out);
@@ -115,6 +116,13 @@ public final class FeatureStoreCli {
                              [--view churn@v1 | --features a,b]
                              window is [from, to); both bounds required,
                              never defaulted to a window nobody chose
+                  drift      drift between two windows:
+                             --baseline-from --baseline-to
+                             --current-from --current-to (all required)
+                             [--view churn@v1 | --features a,b]
+                             [--min-psi 0.25]  exit 1 when any feature
+                             alerts at the threshold — insufficient
+                             data always alerts, never reads stable
                   erase      erase an entity's values (right to be forgotten):
                              --entity id [--feature name]
                              idempotent — an unknown entity reports
@@ -633,6 +641,95 @@ public final class FeatureStoreCli {
                         Json.field("p90", Json.value(stats.p90())))),
                 Json.field("categories",
                         Json.object(categories.toArray(String[]::new))));
+    }
+
+
+    private static int drift(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "baseline-from", "baseline-to",
+                        "current-from", "current-to", "view", "features", "min-psi"),
+                Set.of());
+        Path path = Path.of(cli.require("store"));
+        if (cli.get("view") != null && cli.get("features") != null) {
+            throw new IllegalArgumentException("give only one of --view or --features");
+        }
+        Instant baselineFrom = parseInstant(cli.require("baseline-from"), "baseline-from");
+        Instant baselineTo = parseInstant(cli.require("baseline-to"), "baseline-to");
+        Instant currentFrom = parseInstant(cli.require("current-from"), "current-from");
+        Instant currentTo = parseInstant(cli.require("current-to"), "current-to");
+        Double minPsi = null;
+        if (cli.get("min-psi") != null) {
+            try {
+                minPsi = Double.parseDouble(cli.get("min-psi"));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "--min-psi needs a non-negative number, got '"
+                                + cli.get("min-psi") + "'");
+            }
+            if (!Double.isFinite(minPsi) || minPsi < 0) {
+                throw new IllegalArgumentException(
+                        "--min-psi must be finite and non-negative, got " + minPsi);
+            }
+        }
+        FeatureStore store = load(path);
+        DriftReport report;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            report = store.drift(pin[0], Integer.parseInt(pin[1]),
+                    baselineFrom, baselineTo, currentFrom, currentTo);
+        } else if (cli.get("features") != null) {
+            report = store.drift(parseNameList(cli.get("features"), "features"),
+                    baselineFrom, baselineTo, currentFrom, currentTo);
+        } else {
+            report = store.drift(baselineFrom, baselineTo, currentFrom, currentTo);
+        }
+        List<String> alerts = minPsi == null
+                ? List.of()
+                : report.alerts(minPsi).stream().map(FeatureDrift::featureName).toList();
+        out.println(Json.object(
+                Json.field("baseline_from", Json.string(report.baselineFrom().toString())),
+                Json.field("baseline_to", Json.string(report.baselineTo().toString())),
+                Json.field("current_from", Json.string(report.currentFrom().toString())),
+                Json.field("current_to", Json.string(report.currentTo().toString())),
+                Json.field("view", report.viewId().isEmpty()
+                        ? "null" : Json.string(report.viewId())),
+                Json.field("min_psi", minPsi == null ? "null" : Json.value(minPsi)),
+                Json.field("healthy", minPsi == null
+                        ? "null" : Boolean.toString(alerts.isEmpty())),
+                Json.field("alerts", Json.stringArray(alerts)),
+                Json.field("drifted", Json.stringArray(report.drifted().stream()
+                        .map(FeatureDrift::featureName).toList())),
+                Json.field("insufficient_data", Json.stringArray(
+                        report.insufficientData().stream()
+                                .map(FeatureDrift::featureName).toList())),
+                Json.field("features", Json.array(report.features().stream()
+                        .map(FeatureStoreCli::driftJson).toList()))));
+        return alerts.isEmpty() ? 0 : 1;
+    }
+
+    private static String driftJson(FeatureDrift row) {
+        return Json.object(
+                Json.field("name", Json.string(row.featureName())),
+                Json.field("type", Json.string(
+                        row.type().name().toLowerCase(java.util.Locale.ROOT))),
+                Json.field("derived", Boolean.toString(row.derived())),
+                Json.field("status", Json.string(
+                        row.status().name().toLowerCase(java.util.Locale.ROOT))),
+                Json.field("psi", Json.value(row.psi())),
+                Json.field("ks_statistic", Json.value(row.ksStatistic())),
+                Json.field("total_variation", Json.value(row.totalVariation())),
+                Json.field("mean_shift", Json.value(row.meanShift())),
+                Json.field("standardized_mean_shift",
+                        Json.value(row.standardizedMeanShift())),
+                Json.field("median_shift", Json.value(row.medianShift())),
+                Json.field("new_categories", Json.stringArray(row.newCategories())),
+                Json.field("disappeared_categories",
+                        Json.stringArray(row.disappearedCategories())),
+                Json.field("largest_share_shift_category",
+                        Json.value(row.largestShareShiftCategory())),
+                Json.field("largest_share_shift", Json.value(row.largestShareShift())),
+                Json.field("baseline", distributionJson(row.baseline())),
+                Json.field("current", distributionJson(row.current())));
     }
 
     private static int erase(String[] args, PrintStream out) throws IOException {
