@@ -195,6 +195,19 @@ public final class Demo {
                 + drift.alerts(FeatureDrift.MODERATE_PSI).stream()
                         .map(FeatureDrift::featureName).toList());
 
+        // Lineage / impact analysis: before retiring txn_count_7d,
+        // ask what reads it and which pinned views a change would
+        // affect — avg_txn_value and is_high_value are built on it,
+        // and churn@v2 names it directly, so it is load-bearing
+        // three ways even though only one view lists it.
+        FeatureLineage txnLineage = store.lineage("txn_count_7d");
+        System.out.println("Lineage of txn_count_7d: dependents "
+                + txnLineage.transitiveDependents()
+                + ", affected views " + txnLineage.affectedViewIds());
+        FeatureLineage avgLineage = store.lineage("avg_txn_value");
+        System.out.println("Lineage of avg_txn_value: raw inputs "
+                + avgLineage.rawInputs() + " at depth " + avgLineage.depth());
+
         // Data lifecycle: retention compaction drops history older
         // than Dec 12 but keeps the value each feature held then
         // (user-42's free plan drops behind the pro anchor), so reads
