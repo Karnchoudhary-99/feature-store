@@ -203,6 +203,24 @@ public final class FeatureStore {
         return List.copyOf(deprecations.values());
     }
 
+    /**
+     * The retirement checklist: every deprecated feature with the
+     * published view versions still depending on it, directly or
+     * through a derived feature, in deprecation order. Empty when
+     * nothing is deprecated. A feature whose affected views are
+     * empty is fully retired; the rest name exactly which pinned
+     * consumers still need it.
+     */
+    public List<DeprecatedFeatureUsage> deprecatedUsage() {
+        return deprecations.values().stream()
+                .map(deprecation -> {
+                    FeatureLineage lineage = lineage(deprecation.feature());
+                    return new DeprecatedFeatureUsage(
+                            deprecation, lineage.directViews(), lineage.affectedViews());
+                })
+                .toList();
+    }
+
     /** Registered features that are not deprecated, in registration order. */
     public List<String> activeFeatureNames() {
         return definitions.keySet().stream()
