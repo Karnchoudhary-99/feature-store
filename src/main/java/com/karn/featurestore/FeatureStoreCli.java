@@ -58,6 +58,7 @@ public final class FeatureStoreCli {
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
                 case "training-set" -> trainingSet(rest, out);
+                case "distribution" -> distribution(rest, out);
                 case "erase" -> erase(rest, out);
                 case "compact" -> compact(rest, out);
                 case "stats" -> stats(rest, out);
@@ -109,6 +110,11 @@ public final class FeatureStoreCli {
                              distribution); refuses to overwrite --out
                              without --force; prints a JSON summary
                              (rows, fully observed, defaulted counts)
+                  distribution  per-feature distribution over a window:
+                             --from instant --to instant
+                             [--view churn@v1 | --features a,b]
+                             window is [from, to); both bounds required,
+                             never defaulted to a window nobody chose
                   erase      erase an entity's values (right to be forgotten):
                              --entity id [--feature name]
                              idempotent — an unknown entity reports
@@ -560,6 +566,73 @@ public final class FeatureStoreCli {
         } finally {
             Files.deleteIfExists(temp);
         }
+    }
+
+
+    private static int distribution(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(
+                args, Set.of("store", "from", "to", "view", "features"), Set.of());
+        Path path = Path.of(cli.require("store"));
+        if (cli.get("view") != null && cli.get("features") != null) {
+            throw new IllegalArgumentException("give only one of --view or --features");
+        }
+        Instant from = parseInstant(cli.require("from"), "from");
+        Instant to = parseInstant(cli.require("to"), "to");
+        FeatureStore store = load(path);
+        DistributionReport report;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            report = store.distribution(pin[0], Integer.parseInt(pin[1]), from, to);
+        } else if (cli.get("features") != null) {
+            report = store.distribution(
+                    parseNameList(cli.get("features"), "features"), from, to);
+        } else {
+            report = store.distribution(from, to);
+        }
+        out.println(Json.object(
+                Json.field("from", Json.string(report.from().toString())),
+                Json.field("to", Json.string(report.to().toString())),
+                Json.field("view", report.viewId().isEmpty()
+                        ? "null" : Json.string(report.viewId())),
+                Json.field("empty_features", Json.stringArray(
+                        report.emptyFeatures().stream()
+                                .map(FeatureDistribution::featureName).toList())),
+                Json.field("features", Json.array(report.features().stream()
+                        .map(FeatureStoreCli::distributionJson).toList()))));
+        return 0;
+    }
+
+    private static String distributionJson(FeatureDistribution row) {
+        FeatureDistribution.NumericStats stats = row.numeric();
+        List<String> categories = new java.util.ArrayList<>();
+        row.categoryCounts().forEach((category, count) -> categories.add(Json.field(
+                category, Json.object(
+                        Json.field("count", Integer.toString(count)),
+                        Json.field("share",
+                                Json.value(row.categoryShares().get(category)))))));
+        return Json.object(
+                Json.field("name", Json.string(row.featureName())),
+                Json.field("type", Json.string(
+                        row.type().name().toLowerCase(java.util.Locale.ROOT))),
+                Json.field("derived", Boolean.toString(row.derived())),
+                Json.field("from", Json.string(row.from().toString())),
+                Json.field("to", Json.string(row.to().toString())),
+                Json.field("observations", Integer.toString(row.observations())),
+                Json.field("entities", Integer.toString(row.entities())),
+                Json.field("known_entities", Integer.toString(row.knownEntities())),
+                Json.field("coverage", Json.value(row.coverage())),
+                Json.field("unavailable", Integer.toString(row.unavailable())),
+                Json.field("numeric", stats == null ? "null" : Json.object(
+                        Json.field("min", Json.value(stats.min())),
+                        Json.field("max", Json.value(stats.max())),
+                        Json.field("mean", Json.value(stats.mean())),
+                        Json.field("std_dev", Json.value(stats.stdDev())),
+                        Json.field("median", Json.value(stats.median())),
+                        Json.field("p25", Json.value(stats.p25())),
+                        Json.field("p75", Json.value(stats.p75())),
+                        Json.field("p90", Json.value(stats.p90())))),
+                Json.field("categories",
+                        Json.object(categories.toArray(String[]::new))));
     }
 
     private static int erase(String[] args, PrintStream out) throws IOException {
