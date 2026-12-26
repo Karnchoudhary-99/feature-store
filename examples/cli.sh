@@ -131,6 +131,16 @@ cli explain --store "$STORE" --entity user-42 --view churn@v1 \
   --at 2026-12-21T00:00:00Z --require-fully-observed \
   || echo "(exit $? — not fully observed)"
 
+# Expiry forecast: which fresh values stop being fresh in the next
+# five days if nothing new lands. The horizon is required, never
+# defaulted; the gate run exits 1 because projected coverage decays
+# below the floor, and still prints who expires and when.
+cli expiry --store "$STORE" --view churn@v1 --within-days 5 \
+  --at 2026-12-07T00:00:00Z
+cli expiry --store "$STORE" --view churn@v1 --within-days 5 \
+  --at 2026-12-07T00:00:00Z --min-projected-fresh-rate 0.9 \
+  || echo "(exit $? — projected coverage gate)"
+
 cli stats --store "$STORE"
 
 # Audit history: every successful mutation the commands above made,
