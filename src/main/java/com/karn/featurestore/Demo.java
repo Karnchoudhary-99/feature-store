@@ -8,6 +8,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Runnable demo: one user, three features, and the two questions a
@@ -280,6 +284,54 @@ public final class Demo {
                 + store.auditLog(AuditAction.FEATURE_DEPRECATED).size()
                 + "; events naming txn_count_7d: "
                 + store.auditLogFor("txn_count_7d").size());
+
+        // Concurrency: the store is thread-safe — serving reads run
+        // in parallel, mutations are exclusive, every operation is
+        // atomic. Four writers ingest 250 entities each while four
+        // readers serve vectors; nothing is lost and the audit
+        // sequence stays gapless however the appends interleave.
+        FeatureStore concurrent = new FeatureStore();
+        concurrent.register(new FeatureDef("txn_count_7d", FeatureType.NUMERIC, 0));
+        concurrent.register(new FeatureDef("plan", FeatureType.CATEGORICAL, "free"));
+        concurrent.ingest("user-42", "plan", "pro", dec1);
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        CountDownLatch start = new CountDownLatch(1);
+        for (int w = 0; w < 4; w++) {
+            int writer = w;
+            pool.submit(() -> {
+                start.await();
+                for (int i = 0; i < 250; i++) {
+                    concurrent.ingest("writer-" + writer + "-" + i,
+                            "txn_count_7d", i, dec1);
+                }
+                return null;
+            });
+            pool.submit(() -> {
+                start.await();
+                for (int i = 0; i < 250; i++) {
+                    concurrent.vector("user-42", List.of("plan", "txn_count_7d"), dec1);
+                }
+                return null;
+            });
+        }
+        start.countDown();
+        pool.shutdown();
+        try {
+            if (!pool.awaitTermination(30, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("concurrent demo did not finish");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("concurrent demo interrupted", e);
+        }
+        List<AuditEvent> log = concurrent.auditLog();
+        boolean gapless = true;
+        for (int i = 0; i < log.size(); i++) {
+            gapless &= log.get(i).sequence() == i + 1L;
+        }
+        System.out.println("Concurrency: 4 writers x 250 ingests + 4 readers x 250"
+                + " vectors -> " + concurrent.entityIds().size() + " entities, "
+                + log.size() + " audit events, gapless=" + gapless);
     }
 
     private static String get(HttpClient client, String url) throws Exception {
