@@ -49,6 +49,21 @@ public final class FeatureStore {
     /** entityId -> featureName -> eventTime -> value */
     private final Map<String, Map<String, NavigableMap<Instant, Object>>> history =
             new LinkedHashMap<>();
+    /** Every successful mutation, in the order it happened. See {@link AuditEvent}. */
+    private final List<AuditEvent> auditLog = new ArrayList<>();
+    /**
+     * While a batch ingest runs, its rows do not each write an audit
+     * event — the batch writes one summary event when it lands, so a
+     * 100,000-row backfill is one line of history, not 100,000.
+     */
+    private boolean auditIngestRows = true;
+    /**
+     * While a snapshot restores, replaying its definitions, values
+     * and deprecations must not write fresh audit events — the
+     * snapshot carries the original log, which is restored verbatim
+     * afterwards so sequences continue where they left off.
+     */
+    private boolean auditSuppressed = false;
 
     // ------------------------------------------------------------- registry
 
@@ -63,6 +78,7 @@ public final class FeatureStore {
             throw new IllegalStateException(
                     "feature '" + def.name() + "' is already registered; definitions are immutable");
         }
+        recordAudit(AuditAction.FEATURE_REGISTERED, def.name(), definitionDetail(def));
     }
 
     public Optional<FeatureDef> definition(String featureName) {
@@ -105,6 +121,9 @@ public final class FeatureStore {
                             + "' is already registered; definitions are immutable");
         }
         derived.put(feature.name(), feature);
+        recordAudit(AuditAction.DERIVED_FEATURE_REGISTERED, feature.name(),
+                definitionDetail(feature.definition())
+                        + " inputs=" + String.join(",", feature.inputs()));
     }
 
     /** Whether {@code featureName} is computed rather than ingested. */
@@ -161,6 +180,11 @@ public final class FeatureStore {
             }
         }
         deprecations.put(deprecation.feature(), deprecation);
+        recordAudit(AuditAction.FEATURE_DEPRECATED, deprecation.feature(),
+                "deprecated_at=" + deprecation.deprecatedAt()
+                        + " replacement=" + (deprecation.replacement() == null
+                                ? "none" : deprecation.replacement())
+                        + " reason=" + deprecation.reason());
         return deprecation;
     }
 
@@ -185,6 +209,9 @@ public final class FeatureStore {
             throw new IllegalStateException(
                     "feature '" + featureName + "' is not deprecated; nothing to reactivate");
         }
+        recordAudit(AuditAction.FEATURE_REACTIVATED, featureName,
+                "lifted_deprecation_from=" + removed.deprecatedAt()
+                        + " reason_was=" + removed.reason());
         return removed;
     }
 
@@ -281,6 +308,8 @@ public final class FeatureStore {
                             + " or higher instead of v" + view.version());
         }
         versions.put(view.version(), view);
+        recordAudit(AuditAction.VIEW_PUBLISHED, view.id(),
+                "features=" + String.join(",", view.features()));
     }
 
     /** The newest published version of a view, if any. */
@@ -322,6 +351,102 @@ public final class FeatureStore {
                         + (views.containsKey(viewName)
                                 ? "; published versions are " + viewVersions(viewName)
                                 : "; no view named '" + viewName + "' is published")));
+    }
+
+    // ---------------------------------------------------------------- audit
+
+    /**
+     * The audit log: every successful mutation this store has
+     * accepted, oldest first, sequences gapless from 1. Reads and
+     * refused operations are not recorded — they changed nothing.
+     * No event carries an entity id or an ingested value (see
+     * {@link AuditEvent}), so the log can be shared with whoever
+     * needs to know how the store got its shape without handing
+     * them the data itself.
+     */
+    public List<AuditEvent> auditLog() {
+        return List.copyOf(auditLog);
+    }
+
+    /** Only the events of one kind, oldest first. */
+    public List<AuditEvent> auditLog(AuditAction action) {
+        Objects.requireNonNull(action, "action");
+        return auditLog.stream().filter(event -> event.action() == action).toList();
+    }
+
+    /**
+     * Only the events naming one subject — a feature name, or a
+     * pinned view id ({@code churn@v2}). An unknown subject returns
+     * an empty list rather than an error: subjects include views and
+     * retired features, and "nothing ever happened to it" is a
+     * legitimate answer here, unlike lineage where empty would read
+     * as safe to drop.
+     */
+    public List<AuditEvent> auditLogFor(String subject) {
+        Objects.requireNonNull(subject, "subject");
+        return auditLog.stream()
+                .filter(event -> subject.equals(event.subject())).toList();
+    }
+
+    /**
+     * Events after {@code sequence} — the polling read: remember
+     * {@link #lastAuditSequence()} and ask for what came since.
+     * {@code auditSince(0)} is the whole log.
+     */
+    public List<AuditEvent> auditSince(long sequence) {
+        if (sequence < 0) {
+            throw new IllegalArgumentException(
+                    "audit sequence must not be negative, got " + sequence);
+        }
+        return auditLog.stream()
+                .filter(event -> event.sequence() > sequence).toList();
+    }
+
+    /** The newest event's sequence, or 0 when nothing has happened yet. */
+    public long lastAuditSequence() {
+        return auditLog.isEmpty() ? 0 : auditLog.get(auditLog.size() - 1).sequence();
+    }
+
+    private void recordAudit(AuditAction action, String subject, String detail) {
+        if (!auditSuppressed) {
+            auditLog.add(new AuditEvent(auditLog.size() + 1L, action, subject, detail));
+        }
+    }
+
+    /** For {@link StoreSnapshot} restore only: replay without recording. */
+    void suppressAuditRecording(boolean suppressed) {
+        auditSuppressed = suppressed;
+    }
+
+    /**
+     * For {@link StoreSnapshot} restore only: installs the log the
+     * snapshot carried, verbatim. Sequences must be gapless from 1 —
+     * a log with a hole in it is not history, it is a rumour.
+     */
+    void restoreAuditLog(List<AuditEvent> events) {
+        if (!auditLog.isEmpty()) {
+            throw new IllegalStateException(
+                    "audit log can only be restored into a store with no events yet");
+        }
+        for (int i = 0; i < events.size(); i++) {
+            if (events.get(i).sequence() != i + 1L) {
+                throw new IllegalArgumentException(
+                        "audit sequence " + events.get(i).sequence()
+                                + " is out of place; expected " + (i + 1)
+                                + " — the log must be gapless from 1");
+            }
+        }
+        auditLog.addAll(events);
+    }
+
+    private static String definitionDetail(FeatureDef def) {
+        String detail = "type=" + def.type()
+                + " default=" + def.defaultValue()
+                + " ttl=" + (def.ttl() == null ? "none" : def.ttl());
+        if (!def.constraints().isEmpty()) {
+            detail += " domain=" + def.constraints().describe();
+        }
+        return detail;
     }
 
     // -------------------------------------------------------------- lineage
@@ -468,6 +593,12 @@ public final class FeatureStore {
         history.computeIfAbsent(entityId, id -> new LinkedHashMap<>())
                 .computeIfAbsent(featureName, name -> new TreeMap<>())
                 .put(eventTime, normalized);
+        if (auditIngestRows) {
+            // Feature and event time only: never the entity, never
+            // the value (see AuditEvent).
+            recordAudit(AuditAction.VALUE_INGESTED, featureName,
+                    "event_time=" + eventTime);
+        }
     }
 
     /**
@@ -486,6 +617,15 @@ public final class FeatureStore {
      */
     public BatchIngestResult ingestCsv(String csv) {
         Objects.requireNonNull(csv, "csv");
+        auditIngestRows = false;
+        try {
+            return ingestCsvRows(csv);
+        } finally {
+            auditIngestRows = true;
+        }
+    }
+
+    private BatchIngestResult ingestCsvRows(String csv) {
         String[] lines = csv.split("\r\n|\r|\n", -1);
         Map<String, Integer> columns = null;
         int total = 0;
@@ -521,7 +661,9 @@ public final class FeatureStore {
             throw new IllegalArgumentException(
                     "CSV input has no header row (expected entity_id,feature,value,event_time)");
         }
-        return new BatchIngestResult(total, ingested, errors);
+        BatchIngestResult result = new BatchIngestResult(total, ingested, errors);
+        recordBatchAudit("csv", result);
+        return result;
     }
 
     /**
@@ -540,6 +682,15 @@ public final class FeatureStore {
      */
     public BatchIngestResult ingestJsonl(String jsonl) {
         Objects.requireNonNull(jsonl, "jsonl");
+        auditIngestRows = false;
+        try {
+            return ingestJsonlRows(jsonl);
+        } finally {
+            auditIngestRows = true;
+        }
+    }
+
+    private BatchIngestResult ingestJsonlRows(String jsonl) {
         String[] lines = jsonl.split("\r\n|\r|\n", -1);
         int total = 0;
         int ingested = 0;
@@ -574,7 +725,17 @@ public final class FeatureStore {
                 errors.add(new BatchIngestResult.RowError(i + 1, raw, e.getMessage()));
             }
         }
-        return new BatchIngestResult(total, ingested, errors);
+        BatchIngestResult result = new BatchIngestResult(total, ingested, errors);
+        recordBatchAudit("jsonl", result);
+        return result;
+    }
+
+    private void recordBatchAudit(String format, BatchIngestResult result) {
+        recordAudit(AuditAction.BATCH_INGESTED, null,
+                "format=" + format
+                        + " total_rows=" + result.totalRows()
+                        + " ingested=" + result.ingested()
+                        + " rejected=" + result.errors().size());
     }
 
     /** {@link #ingestCsv(String)} from a character stream (a file, say). */
@@ -1733,6 +1894,8 @@ public final class FeatureStore {
         requireEntityId(entityId);
         Map<String, NavigableMap<Instant, Object>> byFeature = history.remove(entityId);
         if (byFeature == null) {
+            recordAudit(AuditAction.ENTITY_ERASED, null,
+                    "existed=false values_removed=0 features_affected=none");
             return new ErasureResult(entityId, null, false, 0, List.of());
         }
         int removed = 0;
@@ -1743,6 +1906,11 @@ public final class FeatureStore {
         List<String> affected = featureNames().stream()
                 .filter(byFeature::containsKey)
                 .toList();
+        // No subject and no entity id anywhere in the event: the log
+        // proves an erasure happened without remembering whose.
+        recordAudit(AuditAction.ENTITY_ERASED, null,
+                "existed=true values_removed=" + removed
+                        + " features_affected=" + String.join(",", affected));
         return new ErasureResult(entityId, null, true, removed, affected);
     }
 
@@ -1770,15 +1938,21 @@ public final class FeatureStore {
         }
         Map<String, NavigableMap<Instant, Object>> byFeature = history.get(entityId);
         if (byFeature == null) {
+            recordAudit(AuditAction.ENTITY_FEATURE_ERASED, featureName,
+                    "existed=false values_removed=0");
             return new ErasureResult(entityId, featureName, false, 0, List.of());
         }
         NavigableMap<Instant, Object> values = byFeature.remove(featureName);
         if (values == null) {
+            recordAudit(AuditAction.ENTITY_FEATURE_ERASED, featureName,
+                    "existed=false values_removed=0");
             return new ErasureResult(entityId, featureName, false, 0, List.of());
         }
         if (byFeature.isEmpty()) {
             history.remove(entityId);
         }
+        recordAudit(AuditAction.ENTITY_FEATURE_ERASED, featureName,
+                "existed=true values_removed=" + values.size());
         return new ErasureResult(
                 entityId, featureName, true, values.size(), List.of(featureName));
     }
@@ -1861,8 +2035,16 @@ public final class FeatureStore {
                 kept += values.size();
             }
         }
-        return new CompactionResult(
+        CompactionResult result = new CompactionResult(
                 cutoff, onlyFeature, removed, kept, histories, affected.size(), anchors);
+        recordAudit(AuditAction.HISTORY_COMPACTED, onlyFeature,
+                "cutoff=" + cutoff
+                        + " values_removed=" + removed
+                        + " values_kept=" + kept
+                        + " histories_compacted=" + histories
+                        + " entities_affected=" + affected.size()
+                        + " anchors_kept=" + anchors);
+        return result;
     }
 
     private static void requireEntityId(String entityId) {

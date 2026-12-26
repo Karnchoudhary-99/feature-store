@@ -59,6 +59,9 @@ import java.util.concurrent.Executors;
  *       per-feature distribution of observed values over the window
  *       {@code [from, to)}; {@code view} + {@code version} scope it,
  *       {@code GET /distribution/{name}} is one feature</li>
+ *   <li>{@code GET /audit?action=…&subject=…&since=…&limit=…} —
+ *       the audit log, oldest first, filters combining; read-only,
+ *       and no event carries an entity id or an ingested value</li>
  *   <li>{@code GET /drift?baseline_from=…&baseline_to=…&current_from=…
  *       &current_to=…} — per-feature drift (PSI and friends) between
  *       the two windows; scoping as above,
@@ -173,6 +176,9 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         } else if (path.equals(List.of("deprecated"))) {
             requireMethod(method, "GET", "/deprecated");
             return new Response(200, DeprecationJson.renderUsageList(store.deprecatedUsage()));
+        } else if (path.equals(List.of("audit"))) {
+            requireMethod(method, "GET", "/audit");
+            return audit(query);
         } else if (!path.isEmpty() && path.get(0).equals("views")) {
             requireMethod(method, "GET", "/views");
             return views(path);
@@ -197,6 +203,63 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         } else {
             throw new HttpError(404, "no such route: " + method + " /"
                     + String.join("/", path));
+        }
+    }
+
+    /**
+     * The audit log over HTTP: same filters, same JSON shape as the
+     * CLI {@code audit} command. Read-only — there is no route that
+     * writes, trims or clears history.
+     */
+    private Response audit(Map<String, String> query) {
+        java.util.stream.Stream<AuditEvent> events = store.auditLog().stream();
+        if (query.get("action") != null) {
+            // Unknown actions throw from AuditAction.parse and land
+            // as a 400 listing the valid names.
+            AuditAction action = AuditAction.parse(query.get("action"));
+            events = events.filter(event -> event.action() == action);
+        }
+        if (query.get("subject") != null) {
+            String subject = query.get("subject");
+            events = events.filter(event -> subject.equals(event.subject()));
+        }
+        if (query.get("since") != null) {
+            long since = parseSequence(query.get("since"));
+            events = events.filter(event -> event.sequence() > since);
+        }
+        List<AuditEvent> filtered = events.toList();
+        if (query.get("limit") != null) {
+            int limit = parseLimit(query.get("limit"));
+            if (filtered.size() > limit) {
+                filtered = filtered.subList(filtered.size() - limit, filtered.size());
+            }
+        }
+        return new Response(200, AuditJson.renderList(filtered));
+    }
+
+    private long parseSequence(String raw) {
+        try {
+            long sequence = Long.parseLong(raw.strip());
+            if (sequence < 0) {
+                throw new NumberFormatException("negative");
+            }
+            return sequence;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "since must be a non-negative audit sequence, got '" + raw + "'");
+        }
+    }
+
+    private int parseLimit(String raw) {
+        try {
+            int limit = Integer.parseInt(raw.strip());
+            if (limit < 1) {
+                throw new NumberFormatException("not positive");
+            }
+            return limit;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "limit must be a positive integer, got '" + raw + "'");
         }
     }
 

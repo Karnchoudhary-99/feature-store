@@ -68,6 +68,7 @@ public final class FeatureStoreCli {
                 case "deprecate" -> deprecate(rest, out);
                 case "reactivate" -> reactivate(rest, out);
                 case "deprecated" -> deprecated(rest, out);
+                case "audit" -> audit(rest, out);
                 default -> throw new IllegalArgumentException(
                         "unknown command '" + command + "' (try: help)");
             };
@@ -163,6 +164,13 @@ public final class FeatureStoreCli {
                              still depending on it (a snapshot holds
                              no derived features, so dependence here
                              is direct naming only)
+                  audit      the audit log: every successful mutation,
+                             oldest first, sequences gapless from 1
+                             [--action feature-registered]
+                             [--subject plan | churn@v1]
+                             [--since sequence] [--limit N]
+                             filters combine; no event ever carries
+                             an entity id or an ingested value
                   lineage    what a feature reads, what reads it, and
                              which view versions a change affects:
                              --feature name (a snapshot holds no
@@ -936,6 +944,50 @@ public final class FeatureStoreCli {
         FeatureStore store = load(Path.of(cli.require("store")));
         out.println(DeprecationJson.renderUsageList(store.deprecatedUsage()));
         return 0;
+    }
+
+    private static int audit(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(
+                args, Set.of("store", "action", "subject", "since", "limit"), Set.of());
+        FeatureStore store = load(Path.of(cli.require("store")));
+        // Filters combine (AND): each one narrows the log further.
+        // An unknown --action is an error listing the valid names,
+        // never an empty list that reads as "nothing happened".
+        java.util.stream.Stream<AuditEvent> events = store.auditLog().stream();
+        if (cli.get("action") != null) {
+            AuditAction action = AuditAction.parse(cli.get("action"));
+            events = events.filter(event -> event.action() == action);
+        }
+        if (cli.get("subject") != null) {
+            String subject = cli.get("subject");
+            events = events.filter(event -> subject.equals(event.subject()));
+        }
+        if (cli.get("since") != null) {
+            long since = parseSequence(cli.get("since"));
+            events = events.filter(event -> event.sequence() > since);
+        }
+        List<AuditEvent> filtered = events.toList();
+        if (cli.get("limit") != null) {
+            int limit = positiveInt(cli.get("limit"), "limit");
+            if (filtered.size() > limit) {
+                filtered = filtered.subList(filtered.size() - limit, filtered.size());
+            }
+        }
+        out.println(AuditJson.renderList(filtered));
+        return 0;
+    }
+
+    private static long parseSequence(String raw) {
+        try {
+            long sequence = Long.parseLong(raw.strip());
+            if (sequence < 0) {
+                throw new NumberFormatException("negative");
+            }
+            return sequence;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "--since must be a non-negative audit sequence, got '" + raw + "'");
+        }
     }
 
     // ------------------------------------------------------------- helpers

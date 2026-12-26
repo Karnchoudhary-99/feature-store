@@ -122,3 +122,10 @@ cli batch-score --store "$STORE" --entities user-42,user-7,ghost \
   --min-fully-observed-rate 0.9 || echo "(exit $? — coverage gate)"
 
 cli stats --store "$STORE"
+
+# Audit history: every successful mutation the commands above made,
+# oldest first. Filters combine; the refused ingest is absent
+# because it changed nothing, and no event carries an entity id.
+cli audit --store "$STORE" --limit 5
+cli audit --store "$STORE" --action feature-deprecated
+cli audit --store "$STORE" --subject churn@v1

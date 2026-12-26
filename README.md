@@ -128,11 +128,23 @@ future one).
       CLI (`batch-score`, `--entities-file`, coverage gate exit 1)
       and HTTP (`POST /batch-score`, entity-list body), one shared
       JSON shape
+- [x] Audit history: every successful mutation recorded oldest
+      first with a gapless sequence — registration, view
+      publication, deprecation/reactivation, ingestion (one summary
+      event per batch, rejected rows counted), erasure and
+      compaction — while reads and refused operations record
+      nothing and no event ever carries an entity id or a value, so
+      an erasure proves itself without remembering who was erased;
+      snapshots carry the log verbatim (sequences continue across a
+      restart, pre-audit snapshots load with an empty log), and the
+      same action/subject/since/limit filters serve the library,
+      CLI (`audit`) and HTTP (`GET /audit`, read-only) over one
+      shared JSON shape
 
 ## Quick start
 
 ```bash
-gradle test   # 359 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 420 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
@@ -144,10 +156,11 @@ gradle test   # 359 tests: registry, TTL, point-in-time, vectors, views, batch,
               # lineage closure/dependents/affected views/HTTP/CLI,
               # deprecation record/store/ingest/dependence/snapshot/HTTP/CLI,
               # batch scoring order/coverage/validation, entity list,
-              # CLI/HTTP batch-score gate and refusals
+              # CLI/HTTP batch-score gate and refusals,
+              # audit record/log/data privacy/JSON/snapshot/CLI/HTTP
 gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness/
               # training-set/distribution/drift/erase/compact/lineage/
-              # deprecate/reactivate/deprecated/batch-score
+              # deprecate/reactivate/deprecated/batch-score/audit
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
@@ -158,7 +171,8 @@ gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # itself (ingest and churn@v3 refused, pinned churn@v2
               # still serving), a batch score of the cohort against
               # churn@v2 with its coverage summary, then retention
-              # compaction and an idempotent entity erasure
+              # compaction, an idempotent entity erasure, and the
+              # audit log those mutations left behind
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
@@ -188,7 +202,9 @@ feature — what stops, what keeps serving, and how snapshots
 carry it — is in [docs/deprecation.md](docs/deprecation.md);
 batch scoring a cohort against a pinned view, and refusing a batch
 that is mostly substitutes, is in
-[docs/batch-scoring.md](docs/batch-scoring.md).
+[docs/batch-scoring.md](docs/batch-scoring.md); what the audit log
+records, what it deliberately never carries, and how snapshots keep
+its sequences gapless is in [docs/audit.md](docs/audit.md).
 
 ## Design notes
 
@@ -252,3 +268,8 @@ that is mostly substitutes, is in
   library vector with its defaulted names attached, batch ingestion
   keeps its per-row errors, and an unpublished view version is a
   404 — never a silent substitute.
+- The audit log records mutations, not data: successful changes
+  only, one summary per batch, sequences gapless across snapshots —
+  and never an entity id or a value, so the log can be shared with
+  whoever needs to know how the store got its shape without handing
+  them the data, and an erasure stays erased in its own proof.

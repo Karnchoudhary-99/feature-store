@@ -26,7 +26,8 @@ embedding.
 {"kind":"derived","name":"avg_txn_value","type":"NUMERIC","default":0,"ttl":null,"inputs":"spend_7d,txn_count_7d"}
 {"kind":"view","name":"churn","version":1,"features":"plan,is_active","description":"…"}
 {"kind":"value","entity_id":"user-42","feature":"plan","value":"pro","event_time":"2026-12-11T00:00:00Z"}
-{"kind":"end","features":1,"derived":1,"views":1,"values":1,"entities":1}
+{"kind":"audit","sequence":1,"action":"FEATURE_REGISTERED","subject":"plan","detail":"type=CATEGORICAL default=free ttl=none"}
+{"kind":"end","features":1,"derived":1,"views":1,"values":1,"entities":1,"audit":1}
 ```
 
 - Definitions in registration order (a derived feature's inputs are
@@ -39,6 +40,13 @@ embedding.
 - The closing `end` line carries the counts. Restore verifies them
   against the body, so a truncated or hand-edited file is caught
   instead of silently restoring half a store.
+- Deprecations and the audit log ride along after the values (the
+  closing line gains `deprecated` / `audit` counts only when they
+  are present, so older snapshots load unchanged). The audit log is
+  restored verbatim — replay writes no fresh events — so sequences
+  continue across a restart; a gap in the sequence refuses the
+  restore. See [audit.md](audit.md) and
+  [deprecation.md](deprecation.md).
 
 ## Restore is strict, and all-or-nothing
 

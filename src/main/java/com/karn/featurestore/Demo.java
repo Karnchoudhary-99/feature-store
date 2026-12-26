@@ -265,6 +265,21 @@ public final class Demo {
         System.out.println("Entities now: " + store.entityIds()
                 + "; erasing user-43 again: "
                 + store.eraseEntity("user-43").summary());
+
+        // Audit history: every successful mutation above is in the
+        // log, oldest first — and the refused ingest and churn@v3
+        // are not, because they changed nothing. No event carries
+        // an entity id or a value, so the erasures above prove
+        // themselves without remembering who was erased.
+        System.out.println("Audit log: " + store.auditLog().size()
+                + " events, last sequence " + store.lastAuditSequence()
+                + "; the newest five:");
+        store.auditSince(store.lastAuditSequence() - 5).forEach(event ->
+                System.out.println("  " + event.summary()));
+        System.out.println("  deprecations recorded: "
+                + store.auditLog(AuditAction.FEATURE_DEPRECATED).size()
+                + "; events naming txn_count_7d: "
+                + store.auditLogFor("txn_count_7d").size());
     }
 
     private static String get(HttpClient client, String url) throws Exception {
