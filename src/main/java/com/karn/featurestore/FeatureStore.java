@@ -51,6 +51,12 @@ public final class FeatureStore {
             new LinkedHashMap<>();
     /** Every successful mutation, in the order it happened. See {@link AuditEvent}. */
     private final List<AuditEvent> auditLog = new ArrayList<>();
+    /**
+     * While a batch ingest runs, its rows do not each write an audit
+     * event — the batch writes one summary event when it lands, so a
+     * 100,000-row backfill is one line of history, not 100,000.
+     */
+    private boolean auditIngestRows = true;
 
     // ------------------------------------------------------------- registry
 
@@ -552,6 +558,12 @@ public final class FeatureStore {
         history.computeIfAbsent(entityId, id -> new LinkedHashMap<>())
                 .computeIfAbsent(featureName, name -> new TreeMap<>())
                 .put(eventTime, normalized);
+        if (auditIngestRows) {
+            // Feature and event time only: never the entity, never
+            // the value (see AuditEvent).
+            recordAudit(AuditAction.VALUE_INGESTED, featureName,
+                    "event_time=" + eventTime);
+        }
     }
 
     /**
@@ -570,6 +582,15 @@ public final class FeatureStore {
      */
     public BatchIngestResult ingestCsv(String csv) {
         Objects.requireNonNull(csv, "csv");
+        auditIngestRows = false;
+        try {
+            return ingestCsvRows(csv);
+        } finally {
+            auditIngestRows = true;
+        }
+    }
+
+    private BatchIngestResult ingestCsvRows(String csv) {
         String[] lines = csv.split("\r\n|\r|\n", -1);
         Map<String, Integer> columns = null;
         int total = 0;
@@ -605,7 +626,9 @@ public final class FeatureStore {
             throw new IllegalArgumentException(
                     "CSV input has no header row (expected entity_id,feature,value,event_time)");
         }
-        return new BatchIngestResult(total, ingested, errors);
+        BatchIngestResult result = new BatchIngestResult(total, ingested, errors);
+        recordBatchAudit("csv", result);
+        return result;
     }
 
     /**
@@ -624,6 +647,15 @@ public final class FeatureStore {
      */
     public BatchIngestResult ingestJsonl(String jsonl) {
         Objects.requireNonNull(jsonl, "jsonl");
+        auditIngestRows = false;
+        try {
+            return ingestJsonlRows(jsonl);
+        } finally {
+            auditIngestRows = true;
+        }
+    }
+
+    private BatchIngestResult ingestJsonlRows(String jsonl) {
         String[] lines = jsonl.split("\r\n|\r|\n", -1);
         int total = 0;
         int ingested = 0;
@@ -658,7 +690,17 @@ public final class FeatureStore {
                 errors.add(new BatchIngestResult.RowError(i + 1, raw, e.getMessage()));
             }
         }
-        return new BatchIngestResult(total, ingested, errors);
+        BatchIngestResult result = new BatchIngestResult(total, ingested, errors);
+        recordBatchAudit("jsonl", result);
+        return result;
+    }
+
+    private void recordBatchAudit(String format, BatchIngestResult result) {
+        recordAudit(AuditAction.BATCH_INGESTED, null,
+                "format=" + format
+                        + " total_rows=" + result.totalRows()
+                        + " ingested=" + result.ingested()
+                        + " rejected=" + result.errors().size());
     }
 
     /** {@link #ingestCsv(String)} from a character stream (a file, say). */
@@ -1817,6 +1859,8 @@ public final class FeatureStore {
         requireEntityId(entityId);
         Map<String, NavigableMap<Instant, Object>> byFeature = history.remove(entityId);
         if (byFeature == null) {
+            recordAudit(AuditAction.ENTITY_ERASED, null,
+                    "existed=false values_removed=0 features_affected=none");
             return new ErasureResult(entityId, null, false, 0, List.of());
         }
         int removed = 0;
@@ -1827,6 +1871,11 @@ public final class FeatureStore {
         List<String> affected = featureNames().stream()
                 .filter(byFeature::containsKey)
                 .toList();
+        // No subject and no entity id anywhere in the event: the log
+        // proves an erasure happened without remembering whose.
+        recordAudit(AuditAction.ENTITY_ERASED, null,
+                "existed=true values_removed=" + removed
+                        + " features_affected=" + String.join(",", affected));
         return new ErasureResult(entityId, null, true, removed, affected);
     }
 
@@ -1854,15 +1903,21 @@ public final class FeatureStore {
         }
         Map<String, NavigableMap<Instant, Object>> byFeature = history.get(entityId);
         if (byFeature == null) {
+            recordAudit(AuditAction.ENTITY_FEATURE_ERASED, featureName,
+                    "existed=false values_removed=0");
             return new ErasureResult(entityId, featureName, false, 0, List.of());
         }
         NavigableMap<Instant, Object> values = byFeature.remove(featureName);
         if (values == null) {
+            recordAudit(AuditAction.ENTITY_FEATURE_ERASED, featureName,
+                    "existed=false values_removed=0");
             return new ErasureResult(entityId, featureName, false, 0, List.of());
         }
         if (byFeature.isEmpty()) {
             history.remove(entityId);
         }
+        recordAudit(AuditAction.ENTITY_FEATURE_ERASED, featureName,
+                "existed=true values_removed=" + values.size());
         return new ErasureResult(
                 entityId, featureName, true, values.size(), List.of(featureName));
     }
@@ -1945,8 +2000,16 @@ public final class FeatureStore {
                 kept += values.size();
             }
         }
-        return new CompactionResult(
+        CompactionResult result = new CompactionResult(
                 cutoff, onlyFeature, removed, kept, histories, affected.size(), anchors);
+        recordAudit(AuditAction.HISTORY_COMPACTED, onlyFeature,
+                "cutoff=" + cutoff
+                        + " values_removed=" + removed
+                        + " values_kept=" + kept
+                        + " histories_compacted=" + histories
+                        + " entities_affected=" + affected.size()
+                        + " anchors_kept=" + anchors);
+        return result;
     }
 
     private static void requireEntityId(String entityId) {
