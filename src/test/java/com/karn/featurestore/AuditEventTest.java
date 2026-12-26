@@ -18,7 +18,7 @@ class AuditEventTest {
         assertEquals(AuditAction.VIEW_PUBLISHED, event.action());
         assertEquals("churn@v2", event.subject());
         assertTrue(event.hasSubject());
-        assertEquals("#3 VIEW_PUBLISHED churn@v2 — features=plan,txn_count_7d",
+        assertEquals("#3 VIEW_PUBLISHED churn@v2: features=plan,txn_count_7d",
                 event.summary());
     }
 
@@ -27,7 +27,7 @@ class AuditEventTest {
         AuditEvent event = new AuditEvent(
                 9, AuditAction.ENTITY_ERASED, null, "existed=true values_removed=4");
         assertFalse(event.hasSubject());
-        assertEquals("#9 ENTITY_ERASED — existed=true values_removed=4", event.summary());
+        assertEquals("#9 ENTITY_ERASED: existed=true values_removed=4", event.summary());
     }
 
     @Test

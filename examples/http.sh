@@ -66,3 +66,8 @@ curl -s "$BASE/deprecated"; echo
 # scores an ad-hoc feature list instead of a view.
 curl -s -X POST "$BASE/batch-score?view=churn&version=1&at=2026-12-05T00:00:00Z" \
   -H 'Content-Type: text/plain' --data-binary @examples/entities.txt; echo
+
+# Audit history: read-only, same filters and shape as the CLI.
+# since is the polling read — store last_sequence, ask for newer.
+curl -s "$BASE/audit?limit=5"; echo
+curl -s "$BASE/audit?action=batch-ingested"; echo

@@ -57,6 +57,6 @@ public record AuditEvent(
     public String summary() {
         return "#" + sequence + " " + action
                 + (subject == null ? "" : " " + subject)
-                + " — " + detail;
+                + ": " + detail;
     }
 }
