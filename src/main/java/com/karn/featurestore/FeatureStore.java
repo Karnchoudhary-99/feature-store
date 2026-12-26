@@ -37,7 +37,19 @@ import java.util.function.Supplier;
  * <p>Timestamps are explicit everywhere; nothing reads the wall clock.
  * Ingestion may arrive out of order (late data lands in history at its
  * event time); a second value for the exact same instant replaces the
- * first. Not thread-safe — synchronize externally if shared.
+ * first.
+ *
+ * <p><b>Thread-safe.</b> One fair read-write lock guards the store:
+ * serving and reporting reads run in parallel, mutations are exclusive,
+ * and every public operation is atomic — a concurrent reader sees a
+ * batch whole or not at all, and the audit sequence never has a hole.
+ * Derived transformations run under the read lock, so they must be
+ * pure, fast functions of their inputs: one that tries to mutate the
+ * store is refused (and the derived value defaults visibly, like any
+ * failing transformation) rather than deadlocking, and one that blocks
+ * blocks the writers queued behind it. Batch ingestion from a
+ * {@link Reader} reads the stream before taking the lock, so slow IO
+ * never stalls serving.
  */
 public final class FeatureStore {
 
@@ -395,8 +407,9 @@ public final class FeatureStore {
     /**
      * The raw histories, for {@link StoreSnapshot} only: entity id to
      * feature name to event time to value. The outer map is
-     * unmodifiable; the inner maps are the store's own and must be
-     * treated as read-only by the caller.
+     * unmodifiable; the inner maps are the store's own, so the caller
+     * must hold the read lock (via {@link #inReadLock}) for as long as
+     * it iterates them and treat them as read-only.
      */
     Map<String, Map<String, NavigableMap<Instant, Object>>> historyByEntity() {
         return Collections.unmodifiableMap(history);

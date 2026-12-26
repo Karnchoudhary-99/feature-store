@@ -74,9 +74,17 @@ public final class StoreSnapshot {
     private StoreSnapshot() {
     }
 
-    /** Counts of what {@code store} holds, as a snapshot records them. */
+    /**
+     * Counts of what {@code store} holds, as a snapshot records them.
+     * Taken under the store's read lock, so the counts describe one
+     * instant even while other threads ingest.
+     */
     public static SnapshotStats stats(FeatureStore store) {
         Objects.requireNonNull(store, "store");
+        return store.inReadLock(() -> statsLocked(store));
+    }
+
+    private static SnapshotStats statsLocked(FeatureStore store) {
         int views = 0;
         for (String viewName : store.viewNames()) {
             views += store.views(viewName).size();
@@ -97,9 +105,21 @@ public final class StoreSnapshot {
                 store.entityIds().size());
     }
 
-    /** Captures the whole store as snapshot text (see class docs). */
+    /**
+     * Captures the whole store as snapshot text (see class docs).
+     * The whole capture runs under the store's read lock: definitions,
+     * history, deprecations, audit log and the closing counts all
+     * describe the same instant, so a snapshot taken mid-ingestion is
+     * still a store that could have existed — never definitions from
+     * before a registration with values from after it. Writers wait
+     * for the capture; readers do not.
+     */
     public static String capture(FeatureStore store) {
         Objects.requireNonNull(store, "store");
+        return store.inReadLock(() -> captureLocked(store));
+    }
+
+    private static String captureLocked(FeatureStore store) {
         List<String> lines = new ArrayList<>();
         lines.add(Json.object(
                 Json.field("kind", Json.string("header")),
@@ -210,6 +230,15 @@ public final class StoreSnapshot {
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(transformations, "transformations");
         FeatureStore store = new FeatureStore();
+        // Replay under the write lock: the audit-suppression flag and
+        // the half-built state are never visible to another thread,
+        // and the store is only handed out whole.
+        store.runInWriteLock(() -> restoreInto(store, snapshot, transformations));
+        return store;
+    }
+
+    private static void restoreInto(
+            FeatureStore store, String snapshot, Map<String, Transformation> transformations) {
         // Replaying the snapshot is not new history: the original
         // audit log is carried in the file and restored verbatim.
         store.suppressAuditRecording(true);
@@ -415,7 +444,6 @@ public final class StoreSnapshot {
             throw new IllegalArgumentException("transformations supplied for " + extra
                     + " but the snapshot declares no such derived feature");
         }
-        return store;
     }
 
     /** Restores a snapshot that declares no derived features. */
@@ -431,8 +459,16 @@ public final class StoreSnapshot {
      * of a truncated one. Returns what was written.
      */
     public static SnapshotStats save(FeatureStore store, Path path) throws IOException {
+        Objects.requireNonNull(store, "store");
         Objects.requireNonNull(path, "path");
-        String text = capture(store);
+        // Capture and counts under one read lock so the returned
+        // stats describe the file actually written, even if ingestion
+        // continues while the file lands; the IO itself holds no lock.
+        record Captured(String text, SnapshotStats stats) {
+        }
+        Captured captured = store.inReadLock(
+                () -> new Captured(captureLocked(store), statsLocked(store)));
+        String text = captured.text();
         Path absolute = path.toAbsolutePath();
         Path parent = absolute.getParent();
         Files.createDirectories(parent);
@@ -448,7 +484,7 @@ public final class StoreSnapshot {
         } finally {
             Files.deleteIfExists(temp);
         }
-        return stats(store);
+        return captured.stats();
     }
 
     /** Loads a snapshot file; see {@link #restore(String, Map)}. */
