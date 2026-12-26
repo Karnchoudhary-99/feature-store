@@ -744,6 +744,10 @@ public final class FeatureStore {
      * as a per-row error like any other rejection.
      */
     public void ingest(String entityId, String featureName, Object value, Instant eventTime) {
+        runInWriteLock(() -> ingestLocked(entityId, featureName, value, eventTime));
+    }
+
+    private void ingestLocked(String entityId, String featureName, Object value, Instant eventTime) {
         Objects.requireNonNull(entityId, "entityId");
         Objects.requireNonNull(eventTime, "eventTime");
         if (entityId.isBlank()) {
@@ -797,6 +801,10 @@ public final class FeatureStore {
      * file-level error and throws, since no row could be read safely.
      */
     public BatchIngestResult ingestCsv(String csv) {
+        return inWriteLock(() -> ingestCsvLocked(csv));
+    }
+
+    private BatchIngestResult ingestCsvLocked(String csv) {
         Objects.requireNonNull(csv, "csv");
         auditIngestRows = false;
         try {
@@ -862,6 +870,10 @@ public final class FeatureStore {
      * silently drop a field.
      */
     public BatchIngestResult ingestJsonl(String jsonl) {
+        return inWriteLock(() -> ingestJsonlLocked(jsonl));
+    }
+
+    private BatchIngestResult ingestJsonlLocked(String jsonl) {
         Objects.requireNonNull(jsonl, "jsonl");
         auditIngestRows = false;
         try {
@@ -1068,6 +1080,10 @@ public final class FeatureStore {
      * value, timestamped by the newest input that fed it.
      */
     public Optional<FeatureValue> latest(String entityId, String featureName) {
+        return inReadLock(() -> latestLocked(entityId, featureName));
+    }
+
+    private Optional<FeatureValue> latestLocked(String entityId, String featureName) {
         requireDefinition(featureName);
         DerivedFeature feature = derived.get(featureName);
         if (feature != null) {
@@ -1087,6 +1103,10 @@ public final class FeatureStore {
      * otherwise empty — the caller substitutes the declared default.
      */
     public Optional<FeatureValue> online(String entityId, String featureName, Instant now) {
+        return inReadLock(() -> onlineLocked(entityId, featureName, now));
+    }
+
+    private Optional<FeatureValue> onlineLocked(String entityId, String featureName, Instant now) {
         Objects.requireNonNull(now, "now");
         return asOf(entityId, featureName, now);
     }
@@ -1098,6 +1118,10 @@ public final class FeatureStore {
      * is what keeps a training set built from this leak-free.
      */
     public Optional<FeatureValue> asOf(String entityId, String featureName, Instant instant) {
+        return inReadLock(() -> asOfLocked(entityId, featureName, instant));
+    }
+
+    private Optional<FeatureValue> asOfLocked(String entityId, String featureName, Instant instant) {
         Objects.requireNonNull(instant, "instant");
         FeatureDef def = requireDefinition(featureName);
         DerivedFeature feature = derived.get(featureName);
@@ -1173,6 +1197,10 @@ public final class FeatureStore {
      * model (or a human) can tell real values from substitutes.
      */
     public FeatureVector vector(String entityId, List<String> featureNames, Instant now) {
+        return inReadLock(() -> vectorLocked(entityId, featureNames, now));
+    }
+
+    private FeatureVector vectorLocked(String entityId, List<String> featureNames, Instant now) {
         Objects.requireNonNull(featureNames, "featureNames");
         return assemble(entityId, featureNames, now);
     }
@@ -1184,18 +1212,30 @@ public final class FeatureStore {
      * two cannot skew.
      */
     public FeatureVector vectorAsOf(String entityId, List<String> featureNames, Instant instant) {
+        return inReadLock(() -> vectorAsOfLocked(entityId, featureNames, instant));
+    }
+
+    private FeatureVector vectorAsOfLocked(String entityId, List<String> featureNames, Instant instant) {
         Objects.requireNonNull(featureNames, "featureNames");
         return assemble(entityId, featureNames, instant);
     }
 
     /** Serves exactly the features of {@code view}, in view order. */
     public FeatureVector vector(String entityId, FeatureView view, Instant now) {
+        return inReadLock(() -> vectorLocked(entityId, view, now));
+    }
+
+    private FeatureVector vectorLocked(String entityId, FeatureView view, Instant now) {
         Objects.requireNonNull(view, "view");
         return assemble(entityId, view.features(), now);
     }
 
     /** The point-in-time twin of {@link #vector(String, FeatureView, Instant)}. */
     public FeatureVector vectorAsOf(String entityId, FeatureView view, Instant instant) {
+        return inReadLock(() -> vectorAsOfLocked(entityId, view, instant));
+    }
+
+    private FeatureVector vectorAsOfLocked(String entityId, FeatureView view, Instant instant) {
         Objects.requireNonNull(view, "view");
         return assemble(entityId, view.features(), instant);
     }
@@ -1206,11 +1246,19 @@ public final class FeatureStore {
      * silently serving some other feature set.
      */
     public FeatureVector vector(String entityId, String viewName, int version, Instant now) {
+        return inReadLock(() -> vectorLocked(entityId, viewName, version, now));
+    }
+
+    private FeatureVector vectorLocked(String entityId, String viewName, int version, Instant now) {
         return assemble(entityId, requireView(viewName, version).features(), now);
     }
 
     /** The point-in-time twin of the pinned-version {@link #vector}. */
     public FeatureVector vectorAsOf(String entityId, String viewName, int version, Instant instant) {
+        return inReadLock(() -> vectorAsOfLocked(entityId, viewName, version, instant));
+    }
+
+    private FeatureVector vectorAsOfLocked(String entityId, String viewName, int version, Instant instant) {
         return assemble(entityId, requireView(viewName, version).features(), instant);
     }
 
@@ -1234,11 +1282,21 @@ public final class FeatureStore {
      */
     public BatchScoreResult batchScore(List<String> entityIds,
             List<String> featureNames, Instant at) {
+        return inReadLock(() -> batchScoreLocked(entityIds, featureNames, at));
+    }
+
+    private BatchScoreResult batchScoreLocked(List<String> entityIds,
+            List<String> featureNames, Instant at) {
         return buildBatchScore("", entityIds, featureNames, at);
     }
 
     /** Scores a batch against exactly the features of {@code view}. */
     public BatchScoreResult batchScore(List<String> entityIds,
+            FeatureView view, Instant at) {
+        return inReadLock(() -> batchScoreLocked(entityIds, view, at));
+    }
+
+    private BatchScoreResult batchScoreLocked(List<String> entityIds,
             FeatureView view, Instant at) {
         Objects.requireNonNull(view, "view");
         return buildBatchScore(view.id(), entityIds, view.features(), at);
@@ -1250,6 +1308,11 @@ public final class FeatureStore {
      * rather than silently scoring against some other feature set.
      */
     public BatchScoreResult batchScore(List<String> entityIds,
+            String viewName, int version, Instant at) {
+        return inReadLock(() -> batchScoreLocked(entityIds, viewName, version, at));
+    }
+
+    private BatchScoreResult batchScoreLocked(List<String> entityIds,
             String viewName, int version, Instant at) {
         FeatureView view = requireView(viewName, version);
         return buildBatchScore(view.id(), entityIds, view.features(), at);
