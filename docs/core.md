@@ -34,5 +34,6 @@ skew structurally impossible rather than merely discouraged.
 - Unknown features throw on every path (ingest, read, vector) — a typo
   must fail loudly, not serve a default.
 - Unknown entities are not an error: they serve defaults.
-- The store is in-memory and not thread-safe; persistence and an HTTP
-  API are roadmap items.
+- The store is in-memory and thread-safe: serving reads run in
+  parallel, mutations are exclusive, every operation is atomic (see
+  [concurrency.md](concurrency.md)).

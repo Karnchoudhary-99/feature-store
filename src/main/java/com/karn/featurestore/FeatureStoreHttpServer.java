@@ -68,11 +68,13 @@ import java.util.concurrent.Executors;
  *       {@code GET /drift/{name}} is one feature</li>
  * </ul>
  *
- * <p>The store is not thread-safe, so every request runs under the
- * store's monitor: concurrent callers queue instead of racing the
- * history maps. Binds loopback by default — put a real gateway in
- * front before exposing it beyond the host; there is deliberately
- * no auth in this layer.
+ * <p>Requests dispatch on a thread pool under the store's own lock:
+ * GET routes take the read lock and run in parallel with library
+ * serving, POST routes take the write lock and are exclusive, and
+ * either way a route's several store calls describe one instant.
+ * Binds loopback by default — put a real gateway in front before
+ * exposing it beyond the host; there is deliberately no auth in
+ * this layer.
  */
 public final class FeatureStoreHttpServer implements AutoCloseable {
 

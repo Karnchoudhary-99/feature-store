@@ -19,8 +19,10 @@ try (FeatureStoreHttpServer http = new FeatureStoreHttpServer(store, 8080)) {
 The two-argument constructor binds **loopback**; a three-argument
 form takes an explicit `InetAddress`. There is deliberately no auth
 in this layer — put a gateway in front before exposing it beyond
-the host. The store is not thread-safe, so requests run under the
-store's monitor and queue instead of racing.
+the host. Requests dispatch on a thread pool under the store's own
+lock — GET routes read in parallel, POST routes write exclusively —
+so concurrent HTTP and library use stay consistent (see
+[concurrency.md](concurrency.md)).
 
 ## Routes
 

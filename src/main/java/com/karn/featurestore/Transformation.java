@@ -21,6 +21,11 @@ import java.util.Map;
  * than failing the whole vector: one bad derivation must not take
  * down serving for every other feature in the view. Built-in
  * transformations for the common shapes live in {@link Transformations}.
+ *
+ * <p>Transformations run under the store's read lock on the serving
+ * thread, so they must be pure, fast functions of their inputs: one
+ * that tries to mutate the store is refused rather than deadlocking,
+ * and one that blocks blocks the writers queued behind it.
  */
 @FunctionalInterface
 public interface Transformation {
