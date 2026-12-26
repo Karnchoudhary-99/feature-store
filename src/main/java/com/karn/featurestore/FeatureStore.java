@@ -1835,6 +1835,157 @@ public final class FeatureStore {
         return new EntityFreshness(stale ? Bucket.STALE : Bucket.FRESH, entry.getKey());
     }
 
+    // --------------------------------------------------- expiry forecast
+
+    /**
+     * Expiry forecast for every registered feature across every
+     * known entity: which values fresh at {@code at} stop being
+     * fresh before {@code at + horizon} if nothing new is ingested,
+     * in registration order. Judged through the same explanation
+     * path serving uses, so an entry is listed exactly when it is
+     * fresh now and its expiry falls in the half-open horizon — an
+     * entry expiring exactly at the horizon end is still fresh then
+     * and is not counted, which makes the projected fresh count
+     * agree with a freshness report at the horizon end (assuming no
+     * future-dated values become visible meanwhile; those stay
+     * invisible to this point-in-time read and never rescue an
+     * entry in the forecast).
+     */
+    public ExpiryForecast expiryForecast(Instant at, Duration horizon) {
+        return inReadLock(() -> expiryForecastLocked(at, horizon));
+    }
+
+    private ExpiryForecast expiryForecastLocked(Instant at, Duration horizon) {
+        return buildExpiryForecast("", featureNames(), at, horizon);
+    }
+
+    /** Expiry forecast for the named features, in the order given. */
+    public ExpiryForecast expiryForecast(
+            List<String> featureNames, Instant at, Duration horizon) {
+        return inReadLock(() -> expiryForecastLocked(featureNames, at, horizon));
+    }
+
+    private ExpiryForecast expiryForecastLocked(
+            List<String> featureNames, Instant at, Duration horizon) {
+        return buildExpiryForecast("",
+                checkedFeatureNames(featureNames, "expiry forecast"), at, horizon);
+    }
+
+    /** Expiry forecast for one feature across every known entity. */
+    public FeatureExpiry expiry(String featureName, Instant at, Duration horizon) {
+        return inReadLock(() -> expiryLocked(featureName, at, horizon));
+    }
+
+    private FeatureExpiry expiryLocked(
+            String featureName, Instant at, Duration horizon) {
+        requireHorizon(at, horizon);
+        return expiryRow(featureName, at, horizon);
+    }
+
+    /** Expiry forecast for exactly {@code view}'s features, in view order. */
+    public ExpiryForecast expiryForecast(
+            FeatureView view, Instant at, Duration horizon) {
+        return inReadLock(() -> expiryForecastLocked(view, at, horizon));
+    }
+
+    private ExpiryForecast expiryForecastLocked(
+            FeatureView view, Instant at, Duration horizon) {
+        Objects.requireNonNull(view, "view");
+        return buildExpiryForecast(view.id(), view.features(), at, horizon);
+    }
+
+    /**
+     * Expiry forecast for a pinned view version by name — what a
+     * deployed model is about to lose. An unpublished name or
+     * version throws rather than silently forecasting some other
+     * feature set.
+     */
+    public ExpiryForecast expiryForecast(
+            String viewName, int version, Instant at, Duration horizon) {
+        return inReadLock(() -> expiryForecastLocked(viewName, version, at, horizon));
+    }
+
+    private ExpiryForecast expiryForecastLocked(
+            String viewName, int version, Instant at, Duration horizon) {
+        FeatureView view = requireView(viewName, version);
+        return buildExpiryForecast(view.id(), view.features(), at, horizon);
+    }
+
+    private ExpiryForecast buildExpiryForecast(
+            String viewId, List<String> featureNames, Instant at, Duration horizon) {
+        requireHorizon(at, horizon);
+        List<FeatureExpiry> rows = new ArrayList<>(featureNames.size());
+        for (String featureName : featureNames) {
+            rows.add(expiryRow(featureName, at, horizon));
+        }
+        return new ExpiryForecast(at, horizon, viewId, history.size(), rows);
+    }
+
+    private static void requireHorizon(Instant at, Duration horizon) {
+        Objects.requireNonNull(at, "at");
+        Objects.requireNonNull(horizon, "horizon");
+        if (horizon.isNegative()) {
+            throw new IllegalArgumentException(
+                    "horizon must not be negative, got " + horizon);
+        }
+    }
+
+    private FeatureExpiry expiryRow(String featureName, Instant at, Duration horizon) {
+        requireDefinition(featureName);
+        Instant horizonEnd = at.plus(horizon);
+        List<String> entityIds = new ArrayList<>(history.keySet());
+        Collections.sort(entityIds);
+        int fresh = 0;
+        int neverExpires = 0;
+        int defaulted = 0;
+        List<ExpiringEntry> entries = new ArrayList<>();
+        for (String entityId : entityIds) {
+            // The explanation path, not a second staleness rule: the
+            // forecast cannot disagree with serving about what is
+            // fresh now or when it stops being fresh.
+            FeatureExplanation entry = explainEntry(entityId, featureName, at);
+            if (entry.status() != ExplanationStatus.FRESH) {
+                defaulted++;
+                continue;
+            }
+            fresh++;
+            if (entry.expiresAt() == null) {
+                neverExpires++;
+            } else if (entry.expiresAt().isBefore(horizonEnd)) {
+                FeatureExplanation limiting = limitingInput(entry);
+                entries.add(new ExpiringEntry(
+                        entityId, featureName, entry.derived(),
+                        limiting.feature(), limiting.eventTime(),
+                        entry.expiresAt(),
+                        Duration.between(at, entry.expiresAt())));
+            }
+        }
+        entries.sort(java.util.Comparator
+                .comparing(ExpiringEntry::expiresAt)
+                .thenComparing(ExpiringEntry::entityId));
+        return new FeatureExpiry(
+                featureName, derived.containsKey(featureName),
+                entityIds.size(), fresh, entries.size(), neverExpires,
+                defaulted, entries);
+    }
+
+    /**
+     * The raw input whose expiry limits a fresh derived entry: the
+     * earliest input expiry, followed recursively so a chain names
+     * the raw feature to refresh, not an intermediate. Ties keep
+     * declaration order. Only called when an expiry exists.
+     */
+    private static FeatureExplanation limitingInput(FeatureExplanation entry) {
+        FeatureExplanation limiting = null;
+        for (FeatureExplanation input : entry.inputs()) {
+            if (input.expiresAt() != null && (limiting == null
+                    || input.expiresAt().isBefore(limiting.expiresAt()))) {
+                limiting = input;
+            }
+        }
+        return limiting == null ? entry : limitingInput(limiting);
+    }
+
     // ------------------------------------------- distribution and drift
 
     /**
