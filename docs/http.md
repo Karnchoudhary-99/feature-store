@@ -36,6 +36,7 @@ store's monitor and queue instead of racing.
 | `GET /views/{name}/{version}` | one exact version (`2` or `v2`); 404 lists the published versions |
 | `GET /entities/{id}/features?names=a,b&at=…` | a vector for exactly those features, in that order |
 | `GET /entities/{id}/views/{name}?version=1&at=…` | a vector in pinned view order |
+| `POST /batch-score?view=churn&version=1&at=…` | score a cohort at one instant; body is one entity id per line (`#` comments ignored, duplicates refused), `names=a,b` instead of `view` scores an ad-hoc list (exactly one of the two); coverage summary leads the response (see [batch-scoring.md](batch-scoring.md)) |
 | `POST /ingest` | one JSON row → `201 {"ingested":1}` |
 | `POST /ingest/batch?format=jsonl\|csv` | a batch body → counts plus per-row errors |
 | `GET /freshness?at=…` | per-feature staleness/coverage across every known entity; `view`+`version` scope to a pinned view |
