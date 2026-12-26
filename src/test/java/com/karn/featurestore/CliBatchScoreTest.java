@@ -49,7 +49,7 @@ class CliBatchScoreTest {
                 "\"defaulted_counts\":{\"txn_count_7d\":2,\"plan\":1}"),
                 result.out());
         assertTrue(result.out().contains(
-                "\"entity_id\":\"u3\",\"features\":{\"txn_count_7d\":0.0,"
+                "\"entity_id\":\"u3\",\"features\":{\"txn_count_7d\":0,"
                         + "\"plan\":\"free\"},"
                         + "\"defaulted\":[\"txn_count_7d\",\"plan\"]"),
                 result.out());
