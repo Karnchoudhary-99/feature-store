@@ -55,6 +55,7 @@ public final class FeatureStoreCli {
                 case "views" -> views(rest, out);
                 case "ingest" -> ingest(rest, out);
                 case "serve" -> serve(rest, out);
+                case "batch-score" -> batchScore(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
                 case "training-set" -> trainingSet(rest, out);
@@ -100,6 +101,16 @@ public final class FeatureStoreCli {
                   serve      serve a vector: --entity
                              (--features a,b,c | --view churn@v1) [--at instant]
                              defaulted entries are named, never hidden
+                  batch-score  score many entities at one instant:
+                             (--entities a,b,c | --entities-file path)
+                             (--features a,b,c | --view churn@v1)
+                             [--at instant]
+                             [--min-fully-observed-rate 0.9]
+                             entities-file is one id per line ('#'
+                             comments ignored); exit 1 when the fully
+                             observed rate is below the threshold —
+                             the rows still print, so the job can
+                             see exactly which entries defaulted
                   ingest-batch  ingest a CSV/JSONL file: --file path
                              [--format csv|jsonl] (default: from extension)
                              good rows land, rejected rows are reported
@@ -314,6 +325,65 @@ public final class FeatureStoreCli {
                 Json.field("values", Json.object(values.toArray(String[]::new))),
                 Json.field("defaulted", Json.array(defaulted))));
         return 0;
+    }
+
+    private static int batchScore(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "entities", "entities-file", "features",
+                        "view", "at", "min-fully-observed-rate"),
+                Set.of());
+        Path path = Path.of(cli.require("store"));
+        if ((cli.get("entities") == null) == (cli.get("entities-file") == null)) {
+            throw new IllegalArgumentException(
+                    "give exactly one of --entities a,b,c or --entities-file path");
+        }
+        if ((cli.get("features") == null) == (cli.get("view") == null)) {
+            throw new IllegalArgumentException(
+                    "give exactly one of --features a,b,c or --view name@vN");
+        }
+        List<String> entities;
+        if (cli.get("entities") != null) {
+            entities = parseNameList(cli.get("entities"), "entities");
+        } else {
+            Path file = Path.of(cli.get("entities-file"));
+            if (!Files.exists(file)) {
+                throw new IllegalArgumentException(
+                        "entities file " + file + " does not exist");
+            }
+            entities = EntityList.parse(
+                    Files.readString(file, java.nio.charset.StandardCharsets.UTF_8));
+        }
+        Instant at = cli.get("at") == null
+                ? Instant.now() : parseInstant(cli.get("at"), "at");
+        Double minRate = null;
+        if (cli.get("min-fully-observed-rate") != null) {
+            try {
+                minRate = Double.parseDouble(cli.get("min-fully-observed-rate"));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "--min-fully-observed-rate must be a number in [0, 1], got '"
+                                + cli.get("min-fully-observed-rate") + "'");
+            }
+            if (!(minRate >= 0.0 && minRate <= 1.0)) {
+                throw new IllegalArgumentException(
+                        "--min-fully-observed-rate must be in [0, 1], got " + minRate);
+            }
+        }
+        FeatureStore store = load(path);
+        BatchScoreResult result;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            result = store.batchScore(
+                    entities, pin[0], Integer.parseInt(pin[1]), at);
+        } else {
+            result = store.batchScore(entities,
+                    parseNameList(cli.get("features"), "features"), at);
+        }
+        out.println(BatchScoreJson.render(result));
+        // Operational signal, cron-friendly like freshness/drift: the
+        // rows printed either way, exit 1 says "too much of this
+        // batch is substitutes to score on".
+        return minRate != null && result.fullyObservedRate() < minRate ? 1 : 0;
     }
 
     private static int ingestBatch(String[] args, PrintStream out) throws IOException {
