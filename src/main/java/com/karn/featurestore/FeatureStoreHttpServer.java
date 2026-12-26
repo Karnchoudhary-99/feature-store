@@ -40,6 +40,13 @@ import java.util.concurrent.Executors;
  *   <li>{@code GET /entities/{id}/views/{name}?version=1&at=<instant>}
  *       — a vector in pinned view order; omitting {@code version}
  *       serves the latest and the response names the version served</li>
+ *   <li>{@code GET /entities/{id}/explain?names=a,b&at=<instant>} and
+ *       {@code GET /entities/{id}/views/{name}/explain?version=1
+ *       &at=<instant>} — why that vector holds what it holds: every
+ *       entry's status (fresh / stale / missing / unavailable), the
+ *       event, age and TTL behind it, and a derived entry's inputs
+ *       nested the same way; the same JSON shape as the CLI
+ *       {@code explain} command</li>
  *   <li>{@code POST /batch-score?view=churn&version=1&at=<instant>}
  *       — score many entities at one instant; the body is one entity
  *       id per line ({@code #} comments ignored, duplicates refused),
@@ -415,22 +422,40 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
             FeatureVector vector = store.vector(entityId, names, at);
             return new Response(200, vectorJson(entityId, null, at, vector));
         }
+        if (path.size() == 3 && path.get(2).equals("explain")) {
+            List<String> names = parseNames(query.get("names"));
+            return new Response(200, ExplanationJson.render(
+                    store.explain(entityId, names, at)));
+        }
         if (path.size() == 4 && path.get(2).equals("views")) {
-            String viewName = path.get(3);
-            FeatureView view;
-            if (query.containsKey("version")) {
-                int version = parseVersion(query.get("version"));
-                view = store.view(viewName, version).orElseThrow(() -> new HttpError(404,
-                        "unknown view '" + viewName + "@v" + version
-                                + "'; published versions are " + store.viewVersions(viewName)));
-            } else {
-                view = store.view(viewName).orElseThrow(
-                        () -> new HttpError(404, "unknown view '" + viewName + "'"));
-            }
+            FeatureView view = resolveEntityView(path.get(3), query);
             FeatureVector vector = store.vector(entityId, view, at);
             return new Response(200, vectorJson(entityId, view.id(), at, vector));
         }
+        if (path.size() == 5 && path.get(2).equals("views")
+                && path.get(4).equals("explain")) {
+            FeatureView view = resolveEntityView(path.get(3), query);
+            return new Response(200, ExplanationJson.render(
+                    store.explain(entityId, view, at)));
+        }
         throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+    }
+
+    /**
+     * The view an entity route names: the exact pinned version when
+     * {@code version} is given, the latest otherwise; an unpublished
+     * name or version is a 404 naming what is published — never a
+     * silent substitute, for serving and explaining alike.
+     */
+    private FeatureView resolveEntityView(String viewName, Map<String, String> query) {
+        if (query.containsKey("version")) {
+            int version = parseVersion(query.get("version"));
+            return store.view(viewName, version).orElseThrow(() -> new HttpError(404,
+                    "unknown view '" + viewName + "@v" + version
+                            + "'; published versions are " + store.viewVersions(viewName)));
+        }
+        return store.view(viewName).orElseThrow(
+                () -> new HttpError(404, "unknown view '" + viewName + "'"));
     }
 
     private String vectorJson(String entityId, String viewId, Instant at,

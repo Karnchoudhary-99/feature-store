@@ -150,11 +150,23 @@ future one).
       exclusively, batch `Reader` IO happens before the lock, and a
       derived transformation that tries to mutate the store is
       refused instead of deadlocking on a lock upgrade
+- [x] Serving explanation: why a vector holds what it holds, entry
+      by entry — fresh / stale / missing / unavailable (the freshness
+      buckets judged for one entity, so the two cannot disagree),
+      the event, age, TTL and expiry behind each entry, a future-only
+      value proven to exist without being shown, a deprecated entry
+      flagged while still serving, and a derived entry carrying its
+      inputs' explanations recursively so the culprit input is
+      named; the explanation's vector is identical to the served
+      vector, over the library, CLI (`explain`,
+      `--require-fully-observed` gate exit 1) and HTTP
+      (`/entities/{id}/explain`, `/entities/{id}/views/{name}/explain`),
+      one shared JSON shape
 
 ## Quick start
 
 ```bash
-gradle test   # 432 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 464 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
@@ -168,10 +180,11 @@ gradle test   # 432 tests: registry, TTL, point-in-time, vectors, views, batch,
               # batch scoring order/coverage/validation, entity list,
               # CLI/HTTP batch-score gate and refusals,
               # audit record/log/data privacy/JSON/snapshot/CLI/HTTP,
-              # concurrent ingest/serve/atomicity/read-parallelism/HTTP
-gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness/
-              # training-set/distribution/drift/erase/compact/lineage/
-              # deprecate/reactivate/deprecated/batch-score/audit
+              # concurrent ingest/serve/atomicity/read-parallelism/HTTP,
+              # explanation raw/derived/agreement/JSON/CLI/HTTP
+gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/explain/
+              # freshness/training-set/distribution/drift/erase/compact/
+              # lineage/deprecate/reactivate/deprecated/batch-score/audit
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
@@ -181,7 +194,9 @@ gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # lineage impact of retiring txn_count_7d, the retirement
               # itself (ingest and churn@v3 refused, pinned churn@v2
               # still serving), a batch score of the cohort against
-              # churn@v2 with its coverage summary, then retention
+              # churn@v2 with its coverage summary, the explanation of
+              # a stale derived entry with its culprit inputs named,
+              # then retention
               # compaction, an idempotent entity erasure, and the
               # audit log those mutations left behind, then 4 writers
               # and 4 readers against one store, audit still gapless
@@ -217,7 +232,8 @@ that is mostly substitutes, is in
 [docs/batch-scoring.md](docs/batch-scoring.md); what the audit log
 records, what it deliberately never carries, and how snapshots keep
 its sequences gapless is in [docs/audit.md](docs/audit.md); the thread-safety contract is in
-[docs/concurrency.md](docs/concurrency.md).
+[docs/concurrency.md](docs/concurrency.md); why a vector holds what
+it holds, entry by entry, is in [docs/explain.md](docs/explain.md).
 
 ## Design notes
 
@@ -290,3 +306,8 @@ its sequences gapless is in [docs/audit.md](docs/audit.md); the thread-safety co
   every operation atomic, reads parallel and writers unstarvable —
   and the transformation purity rule (pure functions of their
   inputs) is what makes holding the read lock across user code safe.
+- An explanation is judged by the serving rules, not narrated after
+  the fact: its vector is identical to the served vector and its
+  statuses are the freshness buckets for one entity, so "why is
+  this a default?" has one answer — stale pipeline, missing
+  coverage, or broken transformation — and each points at its fix.

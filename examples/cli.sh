@@ -121,6 +121,16 @@ cli batch-score --store "$STORE" --entities user-42,user-7,ghost \
   --view churn@v1 --at 2026-12-05T00:00:00Z \
   --min-fully-observed-rate 0.9 || echo "(exit $? — coverage gate)"
 
+# Serving explanation: why the pinned vector holds what it holds —
+# every entry's status, event, age and TTL. The gate run refuses
+# (exit 1) because a substitute is in the vector, and still prints
+# exactly which entry defaulted and why.
+cli explain --store "$STORE" --entity user-42 --view churn@v1 \
+  --at 2026-12-21T00:00:00Z
+cli explain --store "$STORE" --entity user-42 --view churn@v1 \
+  --at 2026-12-21T00:00:00Z --require-fully-observed \
+  || echo "(exit $? — not fully observed)"
+
 cli stats --store "$STORE"
 
 # Audit history: every successful mutation the commands above made,

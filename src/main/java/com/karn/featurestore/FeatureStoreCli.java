@@ -55,6 +55,7 @@ public final class FeatureStoreCli {
                 case "views" -> views(rest, out);
                 case "ingest" -> ingest(rest, out);
                 case "serve" -> serve(rest, out);
+                case "explain" -> explain(rest, out);
                 case "batch-score" -> batchScore(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
@@ -102,6 +103,19 @@ public final class FeatureStoreCli {
                   serve      serve a vector: --entity
                              (--features a,b,c | --view churn@v1) [--at instant]
                              defaulted entries are named, never hidden
+                  explain    why a vector holds what it holds: --entity
+                             (--features a,b,c | --view churn@v1) [--at instant]
+                             [--require-fully-observed]
+                             every entry's status (fresh / stale /
+                             missing), the event, age and TTL behind
+                             it, and the detail sentence; exit 1 with
+                             --require-fully-observed when any entry
+                             is a substitute — the explanation still
+                             prints, so the job can see which entries
+                             defaulted and why (a snapshot holds no
+                             derived features, so entries here are raw;
+                             the library/HTTP explanation nests the
+                             derived input chain)
                   batch-score  score many entities at one instant:
                              (--entities a,b,c | --entities-file path)
                              (--features a,b,c | --view churn@v1)
@@ -333,6 +347,39 @@ public final class FeatureStoreCli {
                 Json.field("values", Json.object(values.toArray(String[]::new))),
                 Json.field("defaulted", Json.array(defaulted))));
         return 0;
+    }
+
+    private static int explain(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "entity", "features", "view", "at"),
+                Set.of("require-fully-observed"));
+        Path path = Path.of(cli.require("store"));
+        String entity = cli.require("entity");
+        String featuresFlag = cli.get("features");
+        String viewFlag = cli.get("view");
+        if ((featuresFlag == null) == (viewFlag == null)) {
+            throw new IllegalArgumentException(
+                    "give exactly one of --features a,b,c or --view name@vN");
+        }
+        Instant at = cli.get("at") == null
+                ? Instant.now() : parseInstant(cli.get("at"), "at");
+        FeatureStore store = load(path);
+        VectorExplanation explanation;
+        if (viewFlag != null) {
+            String[] pin = parsePin(viewFlag);
+            explanation = store.explain(
+                    entity, pin[0], Integer.parseInt(pin[1]), at);
+        } else {
+            explanation = store.explain(entity,
+                    parseNameList(featuresFlag, "features"), at);
+        }
+        out.println(ExplanationJson.render(explanation));
+        // Operational signal, cron-friendly like batch-score's
+        // coverage gate: the explanation printed either way, exit 1
+        // says "this vector contains substitutes — do not predict on
+        // it", and the entries say which ones and why.
+        return cli.has("require-fully-observed")
+                && !explanation.fullyObserved() ? 1 : 0;
     }
 
     private static int batchScore(String[] args, PrintStream out) throws IOException {
