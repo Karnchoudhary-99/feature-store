@@ -19,6 +19,7 @@ import java.util.TreeMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * An in-memory ML feature store.
@@ -1392,6 +1393,254 @@ public final class FeatureStore {
                 Collections.unmodifiableSet(defaulted));
     }
 
+    // -------------------------------------------------- serving explanation
+
+    /**
+     * Explains the vector {@link #vector} would serve this entity at
+     * {@code at}: every entry's status, the event behind it, its age
+     * against the TTL, and — for a derived feature — the explanation
+     * of every input, recursively, so the input that kept it from
+     * being fresh is named. Judged by the same rules as serving and
+     * freshness (future values invisible, exactly one TTL old still
+     * fresh, a derived feature inherits its inputs), so the
+     * explanation's vector is identical to the served vector and its
+     * statuses match the freshness buckets at the same instant; it
+     * only adds the reasons. An unknown entity explains as every
+     * entry missing, exactly as it would serve. The feature list
+     * must be non-empty, without duplicates, and every name
+     * registered — an explanation of a typo must not read as
+     * "missing".
+     */
+    public VectorExplanation explain(
+            String entityId, List<String> featureNames, Instant at) {
+        return inReadLock(() -> explainLocked(entityId, featureNames, at));
+    }
+
+    private VectorExplanation explainLocked(
+            String entityId, List<String> featureNames, Instant at) {
+        return buildExplanation(entityId, "",
+                checkedFeatureNames(featureNames, "vector explanation"), at);
+    }
+
+    /** Explains exactly {@code view}'s features, in view order. */
+    public VectorExplanation explain(
+            String entityId, FeatureView view, Instant at) {
+        return inReadLock(() -> explainLocked(entityId, view, at));
+    }
+
+    private VectorExplanation explainLocked(
+            String entityId, FeatureView view, Instant at) {
+        Objects.requireNonNull(view, "view");
+        return buildExplanation(entityId, view.id(), view.features(), at);
+    }
+
+    /**
+     * Explains a pinned view version by name — what a deployed model
+     * was actually served, and why. An unpublished name or version
+     * throws rather than silently explaining some other feature set.
+     */
+    public VectorExplanation explain(
+            String entityId, String viewName, int version, Instant at) {
+        return inReadLock(() -> explainLocked(entityId, viewName, version, at));
+    }
+
+    private VectorExplanation explainLocked(
+            String entityId, String viewName, int version, Instant at) {
+        FeatureView view = requireView(viewName, version);
+        return buildExplanation(entityId, view.id(), view.features(), at);
+    }
+
+    /** Explains one feature's entry for one entity at {@code at}. */
+    public FeatureExplanation explain(
+            String entityId, String featureName, Instant at) {
+        return inReadLock(() -> explainOneLocked(entityId, featureName, at));
+    }
+
+    private FeatureExplanation explainOneLocked(
+            String entityId, String featureName, Instant at) {
+        requireEntityId(entityId);
+        Objects.requireNonNull(at, "at");
+        return explainEntry(entityId, featureName, at);
+    }
+
+    private VectorExplanation buildExplanation(
+            String entityId, String viewId, List<String> featureNames, Instant at) {
+        requireEntityId(entityId);
+        Objects.requireNonNull(at, "at");
+        List<FeatureExplanation> entries = new ArrayList<>(featureNames.size());
+        for (String featureName : featureNames) {
+            entries.add(explainEntry(entityId, featureName, at));
+        }
+        return new VectorExplanation(entityId, viewId, at, entries);
+    }
+
+    /**
+     * Judges one entry by the serving rules. A derived feature is
+     * computed here, from its inputs' explanations, rather than via
+     * {@link #asOf}: the same normalize-and-domain-check
+     * {@link #computeDerived} applies, but the failure reason is
+     * captured for the detail sentence instead of swallowed — that
+     * reason is the difference between "unavailable" and a shrug.
+     */
+    private FeatureExplanation explainEntry(
+            String entityId, String featureName, Instant at) {
+        FeatureDef def = requireDefinition(featureName);
+        boolean deprecated = deprecations.containsKey(featureName);
+        DerivedFeature feature = derived.get(featureName);
+        if (feature != null) {
+            return explainDerived(entityId, feature, deprecated, at);
+        }
+        NavigableMap<Instant, Object> values = valuesFor(entityId, featureName);
+        Map.Entry<Instant, Object> entry =
+                values == null ? null : values.floorEntry(at);
+        if (entry == null) {
+            Instant next = values == null ? null : values.higherKey(at);
+            String detail = next == null
+                    ? "no value recorded at or before " + at
+                            + "; default served"
+                    : "no value recorded at or before " + at
+                            + "; the earliest recorded value is in the future at "
+                            + next + " and stays invisible to this read"
+                            + "; default served";
+            return new FeatureExplanation(
+                    featureName, ExplanationStatus.MISSING,
+                    def.defaultValue(), null, def.defaultValue(),
+                    false, deprecated, null, null, def.ttl(), null, next,
+                    detail, List.of());
+        }
+        Instant eventTime = entry.getKey();
+        Duration age = Duration.between(eventTime, at);
+        Instant expiresAt = def.ttl() == null ? null : eventTime.plus(def.ttl());
+        boolean stale = def.ttl() != null && age.compareTo(def.ttl()) > 0;
+        String detail;
+        if (stale) {
+            detail = "value recorded at " + eventTime + " is "
+                    + humanDuration(age) + " old, past the "
+                    + humanDuration(def.ttl()) + " TTL (expired at "
+                    + expiresAt + "); default served";
+        } else if (def.ttl() == null) {
+            detail = "served the value recorded at " + eventTime
+                    + "; no TTL, never goes stale";
+        } else {
+            detail = "served the value recorded at " + eventTime + ", "
+                    + humanDuration(age) + " old, inside the "
+                    + humanDuration(def.ttl()) + " TTL";
+        }
+        return new FeatureExplanation(
+                featureName,
+                stale ? ExplanationStatus.STALE : ExplanationStatus.FRESH,
+                stale ? def.defaultValue() : entry.getValue(),
+                entry.getValue(), def.defaultValue(),
+                false, deprecated, eventTime, age, def.ttl(), expiresAt, null,
+                detail, List.of());
+    }
+
+    private FeatureExplanation explainDerived(
+            String entityId, DerivedFeature feature, boolean deprecated, Instant at) {
+        FeatureDef def = feature.definition();
+        List<FeatureExplanation> inputs = new ArrayList<>(feature.inputs().size());
+        for (String input : feature.inputs()) {
+            inputs.add(explainEntry(entityId, input, at));
+        }
+        List<FeatureExplanation> blocking = inputs.stream()
+                .filter(FeatureExplanation::defaulted).toList();
+        // Expiry is the earliest input expiry — the limiting input —
+        // and only exists when every input exists; a missing input
+        // has no expiry to inherit.
+        Instant expiresAt = null;
+        if (inputs.stream().noneMatch(
+                input -> input.status() == ExplanationStatus.MISSING)) {
+            for (FeatureExplanation input : inputs) {
+                if (input.expiresAt() != null
+                        && (expiresAt == null
+                                || input.expiresAt().isBefore(expiresAt))) {
+                    expiresAt = input.expiresAt();
+                }
+            }
+        }
+        if (!blocking.isEmpty()) {
+            // Same inheritance as the freshness buckets: missing
+            // outranks stale, stale outranks unavailable.
+            ExplanationStatus status = blocking.stream().anyMatch(
+                    input -> input.status() == ExplanationStatus.MISSING)
+                    ? ExplanationStatus.MISSING
+                    : blocking.stream().anyMatch(
+                            input -> input.status() == ExplanationStatus.STALE)
+                            ? ExplanationStatus.STALE
+                            : ExplanationStatus.UNAVAILABLE;
+            String culprits = blocking.stream()
+                    .map(input -> input.feature() + " ("
+                            + input.status().wireName() + ")")
+                    .collect(Collectors.joining(", "));
+            return new FeatureExplanation(
+                    feature.name(), status,
+                    def.defaultValue(), null, def.defaultValue(),
+                    true, deprecated, null, null, null, expiresAt, null,
+                    "input(s) " + culprits + " not fresh; default served "
+                            + "instead of computing from substitutes",
+                    inputs);
+        }
+        Map<String, Object> resolved = new LinkedHashMap<>();
+        Instant newestInput = null;
+        for (FeatureExplanation input : inputs) {
+            resolved.put(input.feature(), input.value());
+            if (newestInput == null || input.eventTime().isAfter(newestInput)) {
+                newestInput = input.eventTime();
+            }
+        }
+        Object computed;
+        try {
+            computed = def.type().normalize(feature.name(),
+                    feature.transformation()
+                            .apply(Collections.unmodifiableMap(resolved)));
+            def.constraints().check(feature.name(), computed);
+        } catch (RuntimeException failure) {
+            String reason = failure.getMessage() == null
+                    ? failure.getClass().getSimpleName()
+                    : failure.getMessage();
+            return new FeatureExplanation(
+                    feature.name(), ExplanationStatus.UNAVAILABLE,
+                    def.defaultValue(), null, def.defaultValue(),
+                    true, deprecated, null, null, null, expiresAt, null,
+                    "inputs fresh but the transformation failed: " + reason
+                            + "; default served",
+                    inputs);
+        }
+        return new FeatureExplanation(
+                feature.name(), ExplanationStatus.FRESH,
+                computed, computed, def.defaultValue(),
+                true, deprecated, newestInput,
+                Duration.between(newestInput, at), null, expiresAt, null,
+                "computed from " + inputs.size() + " fresh input(s); "
+                        + "newest input recorded at " + newestInput,
+                inputs);
+    }
+
+    /** {@code 17d}, {@code 7d}, {@code 2d 3h}, {@code 45m} — detail text only. */
+    private static String humanDuration(Duration duration) {
+        long seconds = duration.getSeconds();
+        if (seconds == 0) {
+            return duration.isZero() ? "0s" : duration.toString();
+        }
+        long days = seconds / 86_400;
+        long hours = seconds % 86_400 / 3_600;
+        long minutes = seconds % 3_600 / 60;
+        long rest = seconds % 60;
+        StringBuilder out = new StringBuilder();
+        if (days > 0) {
+            out.append(days).append('d');
+        }
+        if (hours > 0) {
+            out.append(out.isEmpty() ? "" : " ").append(hours).append('h');
+        }
+        if (minutes > 0 && days == 0) {
+            out.append(out.isEmpty() ? "" : " ").append(minutes).append('m');
+        }
+        if (rest > 0 && days == 0 && hours == 0) {
+            out.append(out.isEmpty() ? "" : " ").append(rest).append('s');
+        }
+        return out.toString();
+    }
 
     // --------------------------------------------------- freshness monitoring
 
