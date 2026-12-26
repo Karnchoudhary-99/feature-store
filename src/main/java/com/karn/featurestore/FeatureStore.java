@@ -16,7 +16,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * An in-memory ML feature store.
@@ -65,6 +67,72 @@ public final class FeatureStore {
      */
     private boolean auditSuppressed = false;
 
+    /**
+     * Guards every field above. Reads (serving, reports, discovery)
+     * run in parallel under the read lock; mutations (registration,
+     * ingestion, erasure, compaction, view publication) are exclusive
+     * under the write lock, so a reader always sees a whole operation
+     * — never half a batch, half a registration, or an audit sequence
+     * with a hole where a concurrent writer is mid-append. Fair, so a
+     * steady stream of serving reads cannot starve ingestion: a queued
+     * writer goes before readers that arrive after it. The lock is
+     * reentrant — public methods compose (a view vector resolves
+     * through the same assembly path as an ad-hoc one) without
+     * self-deadlock. Private {@code *Locked} methods assume the caller
+     * already holds the appropriate side.
+     */
+    private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock(true);
+
+    /** Runs {@code work} under the read lock; for snapshot/HTTP composition. */
+    <T> T inReadLock(Supplier<T> work) {
+        lock.readLock().lock();
+        try {
+            return work.get();
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** Runs {@code work} under the write lock; for snapshot/HTTP composition. */
+    <T> T inWriteLock(Supplier<T> work) {
+        acquireWriteLock();
+        try {
+            return work.get();
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    private void runInReadLock(Runnable work) {
+        inReadLock(() -> {
+            work.run();
+            return null;
+        });
+    }
+
+    /** Runs {@code work} under the write lock; for snapshot restore. */
+    void runInWriteLock(Runnable work) {
+        inWriteLock(() -> {
+            work.run();
+            return null;
+        });
+    }
+
+    private void acquireWriteLock() {
+        // A read-to-write upgrade can never be granted (the writer
+        // would wait on its own read hold), so refuse it loudly
+        // instead of deadlocking. This is reachable only from user
+        // code running inside a read — a derived transformation that
+        // tries to mutate the store it is being computed from.
+        if (lock.getReadHoldCount() > 0 && !lock.isWriteLockedByCurrentThread()) {
+            throw new IllegalStateException(
+                    "cannot mutate the feature store from inside a read"
+                            + " (for example from a derived transformation);"
+                            + " transformations must be pure functions of their inputs");
+        }
+        lock.writeLock().lock();
+    }
+
     // ------------------------------------------------------------- registry
 
     /**
@@ -73,6 +141,10 @@ public final class FeatureStore {
      * change meaning under it.
      */
     public void register(FeatureDef def) {
+        runInWriteLock(() -> registerLocked(def));
+    }
+
+    private void registerLocked(FeatureDef def) {
         Objects.requireNonNull(def, "def");
         if (definitions.putIfAbsent(def.name(), def) != null) {
             throw new IllegalStateException(
@@ -82,11 +154,19 @@ public final class FeatureStore {
     }
 
     public Optional<FeatureDef> definition(String featureName) {
+        return inReadLock(() -> definitionLocked(featureName));
+    }
+
+    private Optional<FeatureDef> definitionLocked(String featureName) {
         return Optional.ofNullable(definitions.get(featureName));
     }
 
     /** Registered feature names, in registration order. */
     public List<String> featureNames() {
+        return inReadLock(() -> featureNamesLocked());
+    }
+
+    private List<String> featureNamesLocked() {
         return List.copyOf(definitions.keySet());
     }
 
@@ -100,6 +180,10 @@ public final class FeatureStore {
      * can never be redefined or later registered as raw.
      */
     public void registerDerived(DerivedFeature feature) {
+        runInWriteLock(() -> registerDerivedLocked(feature));
+    }
+
+    private void registerDerivedLocked(DerivedFeature feature) {
         Objects.requireNonNull(feature, "feature");
         for (String input : feature.inputs()) {
             if (!definitions.containsKey(input)) {
@@ -128,16 +212,28 @@ public final class FeatureStore {
 
     /** Whether {@code featureName} is computed rather than ingested. */
     public boolean isDerived(String featureName) {
+        return inReadLock(() -> isDerivedLocked(featureName));
+    }
+
+    private boolean isDerivedLocked(String featureName) {
         return derived.containsKey(featureName);
     }
 
     /** The derived feature registered under {@code featureName}, if any. */
     public Optional<DerivedFeature> derivedFeature(String featureName) {
+        return inReadLock(() -> derivedFeatureLocked(featureName));
+    }
+
+    private Optional<DerivedFeature> derivedFeatureLocked(String featureName) {
         return Optional.ofNullable(derived.get(featureName));
     }
 
     /** Derived feature names, in registration order. */
     public List<String> derivedNames() {
+        return inReadLock(() -> derivedNamesLocked());
+    }
+
+    private List<String> derivedNamesLocked() {
         return List.copyOf(derived.keySet());
     }
 
@@ -154,6 +250,10 @@ public final class FeatureStore {
      * than a silent rewrite of the original reason.
      */
     public FeatureDeprecation deprecate(FeatureDeprecation deprecation) {
+        return inWriteLock(() -> deprecateLocked(deprecation));
+    }
+
+    private FeatureDeprecation deprecateLocked(FeatureDeprecation deprecation) {
         Objects.requireNonNull(deprecation, "deprecation");
         requireDefinition(deprecation.feature());
         FeatureDeprecation existing = deprecations.get(deprecation.feature());
@@ -191,6 +291,11 @@ public final class FeatureStore {
     /** Convenience for {@link #deprecate(FeatureDeprecation)}. */
     public FeatureDeprecation deprecate(
             String featureName, String reason, String replacement, Instant at) {
+        return inWriteLock(() -> deprecateLocked(featureName, reason, replacement, at));
+    }
+
+    private FeatureDeprecation deprecateLocked(
+            String featureName, String reason, String replacement, Instant at) {
         return deprecate(new FeatureDeprecation(featureName, reason, replacement, at));
     }
 
@@ -203,6 +308,10 @@ public final class FeatureStore {
      * @return the deprecation that was lifted
      */
     public FeatureDeprecation reactivate(String featureName) {
+        return inWriteLock(() -> reactivateLocked(featureName));
+    }
+
+    private FeatureDeprecation reactivateLocked(String featureName) {
         requireDefinition(featureName);
         FeatureDeprecation removed = deprecations.remove(featureName);
         if (removed == null) {
@@ -217,16 +326,28 @@ public final class FeatureStore {
 
     /** Whether {@code featureName} has been retired. */
     public boolean isDeprecated(String featureName) {
+        return inReadLock(() -> isDeprecatedLocked(featureName));
+    }
+
+    private boolean isDeprecatedLocked(String featureName) {
         return deprecations.containsKey(featureName);
     }
 
     /** The retirement notice for {@code featureName}, if it has one. */
     public Optional<FeatureDeprecation> deprecation(String featureName) {
+        return inReadLock(() -> deprecationLocked(featureName));
+    }
+
+    private Optional<FeatureDeprecation> deprecationLocked(String featureName) {
         return Optional.ofNullable(deprecations.get(featureName));
     }
 
     /** Every deprecation in force, in the order they were recorded. */
     public List<FeatureDeprecation> deprecatedFeatures() {
+        return inReadLock(() -> deprecatedFeaturesLocked());
+    }
+
+    private List<FeatureDeprecation> deprecatedFeaturesLocked() {
         return List.copyOf(deprecations.values());
     }
 
@@ -239,6 +360,10 @@ public final class FeatureStore {
      * consumers still need it.
      */
     public List<DeprecatedFeatureUsage> deprecatedUsage() {
+        return inReadLock(() -> deprecatedUsageLocked());
+    }
+
+    private List<DeprecatedFeatureUsage> deprecatedUsageLocked() {
         return deprecations.values().stream()
                 .map(deprecation -> {
                     FeatureLineage lineage = lineage(deprecation.feature());
@@ -250,12 +375,20 @@ public final class FeatureStore {
 
     /** Registered features that are not deprecated, in registration order. */
     public List<String> activeFeatureNames() {
+        return inReadLock(() -> activeFeatureNamesLocked());
+    }
+
+    private List<String> activeFeatureNamesLocked() {
         return definitions.keySet().stream()
                 .filter(name -> !deprecations.containsKey(name)).toList();
     }
 
     /** Entity ids that have at least one ingested value. */
     public Set<String> entityIds() {
+        return inReadLock(() -> entityIdsLocked());
+    }
+
+    private Set<String> entityIdsLocked() {
         return Collections.unmodifiableSet(new LinkedHashSet<>(history.keySet()));
     }
 
@@ -281,6 +414,10 @@ public final class FeatureStore {
      * backfilled underneath its consumers.
      */
     public void registerView(FeatureView view) {
+        runInWriteLock(() -> registerViewLocked(view));
+    }
+
+    private void registerViewLocked(FeatureView view) {
         Objects.requireNonNull(view, "view");
         for (String featureName : view.features()) {
             if (!definitions.containsKey(featureName)) {
@@ -314,6 +451,10 @@ public final class FeatureStore {
 
     /** The newest published version of a view, if any. */
     public Optional<FeatureView> view(String viewName) {
+        return inReadLock(() -> viewLocked(viewName));
+    }
+
+    private Optional<FeatureView> viewLocked(String viewName) {
         NavigableMap<Integer, FeatureView> versions = views.get(viewName);
         return versions == null || versions.isEmpty()
                 ? Optional.empty()
@@ -322,6 +463,10 @@ public final class FeatureStore {
 
     /** One exact published version — the lookup a pinned model uses. */
     public Optional<FeatureView> view(String viewName, int version) {
+        return inReadLock(() -> viewLocked(viewName, version));
+    }
+
+    private Optional<FeatureView> viewLocked(String viewName, int version) {
         NavigableMap<Integer, FeatureView> versions = views.get(viewName);
         return versions == null
                 ? Optional.empty()
@@ -330,17 +475,29 @@ public final class FeatureStore {
 
     /** View names, in first-publication order. */
     public List<String> viewNames() {
+        return inReadLock(() -> viewNamesLocked());
+    }
+
+    private List<String> viewNamesLocked() {
         return List.copyOf(views.keySet());
     }
 
     /** Published versions of a view, ascending; empty for unknown names. */
     public List<Integer> viewVersions(String viewName) {
+        return inReadLock(() -> viewVersionsLocked(viewName));
+    }
+
+    private List<Integer> viewVersionsLocked(String viewName) {
         NavigableMap<Integer, FeatureView> versions = views.get(viewName);
         return versions == null ? List.of() : List.copyOf(versions.keySet());
     }
 
     /** Every published version of a view, oldest first. */
     public List<FeatureView> views(String viewName) {
+        return inReadLock(() -> viewsLocked(viewName));
+    }
+
+    private List<FeatureView> viewsLocked(String viewName) {
         NavigableMap<Integer, FeatureView> versions = views.get(viewName);
         return versions == null ? List.of() : List.copyOf(versions.values());
     }
@@ -365,11 +522,19 @@ public final class FeatureStore {
      * them the data itself.
      */
     public List<AuditEvent> auditLog() {
+        return inReadLock(() -> auditLogLocked());
+    }
+
+    private List<AuditEvent> auditLogLocked() {
         return List.copyOf(auditLog);
     }
 
     /** Only the events of one kind, oldest first. */
     public List<AuditEvent> auditLog(AuditAction action) {
+        return inReadLock(() -> auditLogLocked(action));
+    }
+
+    private List<AuditEvent> auditLogLocked(AuditAction action) {
         Objects.requireNonNull(action, "action");
         return auditLog.stream().filter(event -> event.action() == action).toList();
     }
@@ -383,6 +548,10 @@ public final class FeatureStore {
      * as safe to drop.
      */
     public List<AuditEvent> auditLogFor(String subject) {
+        return inReadLock(() -> auditLogForLocked(subject));
+    }
+
+    private List<AuditEvent> auditLogForLocked(String subject) {
         Objects.requireNonNull(subject, "subject");
         return auditLog.stream()
                 .filter(event -> subject.equals(event.subject())).toList();
@@ -394,6 +563,10 @@ public final class FeatureStore {
      * {@code auditSince(0)} is the whole log.
      */
     public List<AuditEvent> auditSince(long sequence) {
+        return inReadLock(() -> auditSinceLocked(sequence));
+    }
+
+    private List<AuditEvent> auditSinceLocked(long sequence) {
         if (sequence < 0) {
             throw new IllegalArgumentException(
                     "audit sequence must not be negative, got " + sequence);
@@ -404,6 +577,10 @@ public final class FeatureStore {
 
     /** The newest event's sequence, or 0 when nothing has happened yet. */
     public long lastAuditSequence() {
+        return inReadLock(() -> lastAuditSequenceLocked());
+    }
+
+    private long lastAuditSequenceLocked() {
         return auditLog.isEmpty() ? 0 : auditLog.get(auditLog.size() - 1).sequence();
     }
 
@@ -462,6 +639,10 @@ public final class FeatureStore {
      * that reads as "nothing depends on it".
      */
     public FeatureLineage lineage(String featureName) {
+        return inReadLock(() -> lineageLocked(featureName));
+    }
+
+    private FeatureLineage lineageLocked(String featureName) {
         requireDefinition(featureName);
 
         DerivedFeature self = derived.get(featureName);
