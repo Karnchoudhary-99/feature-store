@@ -40,6 +40,12 @@ import java.util.concurrent.Executors;
  *   <li>{@code GET /entities/{id}/views/{name}?version=1&at=<instant>}
  *       — a vector in pinned view order; omitting {@code version}
  *       serves the latest and the response names the version served</li>
+ *   <li>{@code POST /batch-score?view=churn&version=1&at=<instant>}
+ *       — score many entities at one instant; the body is one entity
+ *       id per line ({@code #} comments ignored, duplicates refused),
+ *       {@code names=a,b} scores an ad-hoc list instead of a view,
+ *       and the response leads with the coverage summary so a caller
+ *       can refuse a batch that is mostly substitutes</li>
  *   <li>{@code POST /ingest} — one JSON row
  *       ({@code entity_id, feature, value, event_time})</li>
  *   <li>{@code POST /ingest/batch?format=jsonl|csv} — a batch body;
@@ -182,6 +188,9 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         } else if (!path.isEmpty() && path.get(0).equals("drift")) {
             requireMethod(method, "GET", "/drift");
             return drift(path, query);
+        } else if (path.equals(List.of("batch-score"))) {
+            requireMethod(method, "POST", "/batch-score");
+            return batchScore(query, body);
         } else if (!path.isEmpty() && path.get(0).equals("ingest")) {
             requireMethod(method, "POST", "/ingest");
             return ingest(path, query, body);
@@ -402,6 +411,32 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                         "'at' must be an ISO-8601 instant or epoch seconds, got '" + raw + "'");
             }
         }
+    }
+
+    // -------------------------------------------------------- batch scoring
+
+    private Response batchScore(Map<String, String> query, String body) {
+        boolean hasView = query.get("view") != null
+                && !query.get("view").isBlank();
+        boolean hasNames = query.containsKey("names");
+        if (hasView == hasNames) {
+            throw new HttpError(400,
+                    "give exactly one of 'view' (optionally pinned with"
+                            + " 'version') or 'names=a,b,c'");
+        }
+        Instant at = parseAt(query.get("at"));
+        List<String> entities = EntityList.parse(body);
+        BatchScoreResult result;
+        if (hasView) {
+            result = store.batchScore(entities, resolveView(query), at);
+        } else {
+            if (query.containsKey("version")) {
+                throw new HttpError(400, "'version' needs a 'view' to pin");
+            }
+            result = store.batchScore(entities,
+                    parseNames(query.get("names")), at);
+        }
+        return new Response(200, BatchScoreJson.render(result));
     }
 
     // ----------------------------------------------------- freshness report

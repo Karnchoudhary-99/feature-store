@@ -117,11 +117,22 @@ future one).
       features are an error, never an empty lineage that reads as
       safe to drop; library, HTTP (`/features/{name}/lineage`)
       and CLI, one shared JSON shape
+- [x] Batch scoring: score a whole cohort against a pinned view at
+      one instant through the identical assembly path as single
+      serving, rows in cohort order, coverage summary first
+      (fully-observed rows/rate, per-feature defaulted counts) so a
+      job can refuse to predict on substitutes; the batch is
+      validated whole before any row is scored (duplicate/blank
+      entities, unknown features and unpublished pins refuse the
+      run), unknown entities score as fully defaulted rows; library,
+      CLI (`batch-score`, `--entities-file`, coverage gate exit 1)
+      and HTTP (`POST /batch-score`, entity-list body), one shared
+      JSON shape
 
 ## Quick start
 
 ```bash
-gradle test   # 342 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 359 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
@@ -131,10 +142,12 @@ gradle test   # 342 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training-set export/refusals, CLI distribution/drift/PSI alert,
               # value constraints domain/ingest/derived/snapshot/CLI/HTTP,
               # lineage closure/dependents/affected views/HTTP/CLI,
-              # deprecation record/store/ingest/dependence/snapshot/HTTP/CLI
+              # deprecation record/store/ingest/dependence/snapshot/HTTP/CLI,
+              # batch scoring order/coverage/validation, entity list,
+              # CLI/HTTP batch-score gate and refusals
 gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness/
               # training-set/distribution/drift/erase/compact/lineage/
-              # deprecate/reactivate/deprecated
+              # deprecate/reactivate/deprecated/batch-score
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
@@ -143,7 +156,8 @@ gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # distribution and first-half vs second-half drift, the
               # lineage impact of retiring txn_count_7d, the retirement
               # itself (ingest and churn@v3 refused, pinned churn@v2
-              # still serving), then retention
+              # still serving), a batch score of the cohort against
+              # churn@v2 with its coverage summary, then retention
               # compaction and an idempotent entity erasure
 ```
 
@@ -171,7 +185,10 @@ where they are enforced are in
 [docs/validation.md](docs/validation.md); lineage and impact
 analysis are in [docs/lineage.md](docs/lineage.md); retiring a
 feature — what stops, what keeps serving, and how snapshots
-carry it — is in [docs/deprecation.md](docs/deprecation.md).
+carry it — is in [docs/deprecation.md](docs/deprecation.md);
+batch scoring a cohort against a pinned view, and refusing a batch
+that is mostly substitutes, is in
+[docs/batch-scoring.md](docs/batch-scoring.md).
 
 ## Design notes
 

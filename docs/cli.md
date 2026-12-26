@@ -39,6 +39,7 @@ All commands take `--store <path>` (flags accept `--name value` and
 | `deprecate` | `--feature name --reason text [--replacement name] --at instant` | Retire a feature (see [deprecation.md](deprecation.md)). `--at` is required, never silently "now". History and pinned views keep serving; ingestion and new view versions naming it are refused with the reason and replacement. |
 | `reactivate` | `--feature name` | Undo a deprecation. Reactivating a feature that is not deprecated exits 2. |
 | `deprecated` | | Retirement checklist: every deprecated feature with the published view versions still depending on it (`still_in_use`, direct/affected views). A snapshot holds no derived features, so dependence here is direct naming only. |
+| `batch-score` | `(--entities a,b,c \| --entities-file path) (--features a,b,c \| --view churn@v1) [--at instant] [--min-fully-observed-rate 0.9]` | Score a cohort at one instant (see [batch-scoring.md](batch-scoring.md)). Entities file is one id per line (`#` comments ignored, duplicates refused with line numbers). Coverage summary leads the JSON; with the rate gate, rows still print but exit is 1 below the threshold. |
 | `lineage` | `--feature name` | What the feature reads, what reads it, and which view versions a change affects (see [lineage.md](lineage.md)). A snapshot holds no derived features, so dependents are empty here; unknown features exit 2, never an empty lineage. |
 
 ## Exit codes

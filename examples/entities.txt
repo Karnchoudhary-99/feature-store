@@ -1,0 +1,6 @@
+# Nightly scoring cohort: one entity id per line.
+# Blank lines and '#' comments are ignored; a duplicate id is
+# refused with its line number instead of scored twice.
+user-42
+user-7
+ghost

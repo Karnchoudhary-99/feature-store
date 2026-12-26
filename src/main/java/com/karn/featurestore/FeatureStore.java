@@ -872,6 +872,89 @@ public final class FeatureStore {
         return assemble(entityId, requireView(viewName, version).features(), instant);
     }
 
+    // ------------------------------------------------------- batch scoring
+
+    /**
+     * Scores a batch of entities at one instant: every row assembled
+     * by the identical path as {@link #vector}, so a batch row and a
+     * served vector for the same entity at the same instant cannot
+     * disagree. Rows come back in the order the entities were
+     * supplied.
+     *
+     * <p>The batch is validated whole before any row is assembled:
+     * an empty entity list, a blank or duplicate entity id, an empty
+     * or duplicate feature list, or an unknown feature refuses the
+     * run outright. Scoring half a batch and failing midway — or
+     * silently scoring one entity twice — would corrupt whatever
+     * consumes the rows far worse than a clean refusal. An entity
+     * the store has never seen is not an error: it scores as a fully
+     * defaulted row, named as such, exactly as single serving does.
+     */
+    public BatchScoreResult batchScore(List<String> entityIds,
+            List<String> featureNames, Instant at) {
+        return buildBatchScore("", entityIds, featureNames, at);
+    }
+
+    /** Scores a batch against exactly the features of {@code view}. */
+    public BatchScoreResult batchScore(List<String> entityIds,
+            FeatureView view, Instant at) {
+        Objects.requireNonNull(view, "view");
+        return buildBatchScore(view.id(), entityIds, view.features(), at);
+    }
+
+    /**
+     * Scores a batch against a pinned view version — what a nightly
+     * scoring job calls. An unpublished name or version throws
+     * rather than silently scoring against some other feature set.
+     */
+    public BatchScoreResult batchScore(List<String> entityIds,
+            String viewName, int version, Instant at) {
+        FeatureView view = requireView(viewName, version);
+        return buildBatchScore(view.id(), entityIds, view.features(), at);
+    }
+
+    private BatchScoreResult buildBatchScore(String viewId,
+            List<String> entityIds, List<String> featureNames, Instant at) {
+        Objects.requireNonNull(entityIds, "entityIds");
+        Objects.requireNonNull(featureNames, "featureNames");
+        Objects.requireNonNull(at, "at");
+        if (entityIds.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "a batch score needs at least one entity");
+        }
+        Set<String> seenEntities = new LinkedHashSet<>();
+        for (String entityId : entityIds) {
+            if (entityId == null || entityId.isBlank()) {
+                throw new IllegalArgumentException(
+                        "entity id must not be blank");
+            }
+            if (!seenEntities.add(entityId)) {
+                throw new IllegalArgumentException(
+                        "duplicate entity '" + entityId
+                                + "' in batch (scoring it twice would"
+                                + " double-count it downstream)");
+            }
+        }
+        if (featureNames.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "a batch score needs at least one feature");
+        }
+        Set<String> seenFeatures = new LinkedHashSet<>();
+        for (String featureName : featureNames) {
+            if (!seenFeatures.add(featureName)) {
+                throw new IllegalArgumentException(
+                        "duplicate feature '" + featureName + "' in batch");
+            }
+            requireDefinition(featureName);
+        }
+        List<BatchScoreRow> rows = new ArrayList<>();
+        for (String entityId : entityIds) {
+            rows.add(new BatchScoreRow(entityId,
+                    assemble(entityId, featureNames, at)));
+        }
+        return new BatchScoreResult(viewId, at, featureNames, rows);
+    }
+
     private FeatureVector assemble(String entityId, List<String> featureNames, Instant instant) {
         Objects.requireNonNull(instant, "instant");
         Map<String, Object> values = new LinkedHashMap<>();

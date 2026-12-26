@@ -109,4 +109,16 @@ cli deprecate --store "$STORE" --feature txn_count_7d \
   --reason "superseded by the 28-day window" \
   --replacement txn_count_28d --at 2026-12-21T00:00:00Z
 
+# Batch scoring: the whole cohort against the pinned churn@v1 at
+# one instant. The coverage summary leads the output; ghost scores
+# as a fully defaulted row. At Dec 5 nobody is fully observed any
+# more — compaction dropped the pre-Dec-12 plan history and user-7
+# was erased — so the gate run exits 1; the rows still print, each
+# naming exactly which entries are substitutes.
+cli batch-score --store "$STORE" --entities-file examples/entities.txt \
+  --view churn@v1 --at 2026-12-05T00:00:00Z
+cli batch-score --store "$STORE" --entities user-42,user-7,ghost \
+  --view churn@v1 --at 2026-12-05T00:00:00Z \
+  --min-fully-observed-rate 0.9 || echo "(exit $? — coverage gate)"
+
 cli stats --store "$STORE"
