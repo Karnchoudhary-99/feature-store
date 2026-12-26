@@ -44,6 +44,10 @@ so concurrent HTTP and library use stay consistent (see
 | `POST /ingest/batch?format=jsonl\|csv` | a batch body → counts plus per-row errors |
 | `GET /freshness?at=…` | per-feature staleness/coverage across every known entity; `view`+`version` scope to a pinned view |
 | `GET /freshness/{name}?at=…` | one feature's freshness row, or 404 |
+| `GET /expiry?within_days=…&at=…` | which fresh values stop being fresh inside the horizon; exactly one of `within_days`/`within_hours`/`within_minutes`, required; `view`+`version` scope (see [expiry.md](expiry.md)) |
+| `GET /expiry/{name}?within_days=…` | one feature's expiry row, or 404 |
+| `GET /availability?from=…&to=…` | availability over `[from, to)`: entity-time partition and outage gaps; `view`+`version` scope (see [availability.md](availability.md)) |
+| `GET /availability/{name}?from=…&to=…` | one feature's availability row, or 404 |
 | `GET /distribution?from=…&to=…` | per-feature distribution of observed values over `[from, to)`; `view`+`version` scope to a pinned view |
 | `GET /distribution/{name}?from=…&to=…` | one feature's distribution, or 404 |
 | `GET /drift?baseline_from=…&baseline_to=…&current_from=…&current_to=…` | per-feature drift between the two windows, with `drifted` / `insufficient_data` lists; `view`+`version` scope |
