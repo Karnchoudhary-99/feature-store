@@ -150,9 +150,17 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                     Json.error("request body exceeds " + MAX_BODY_BYTES + " bytes"));
         }
         try {
-            synchronized (store) {
-                return route(method, rawPath, rawQuery, body == null ? "" : body);
-            }
+            // The store's own lock, not a monitor on the store object:
+            // GET routes are reads and run in parallel with library
+            // serving, POST routes are mutations and are exclusive —
+            // and either way a route's several store calls describe
+            // one instant, never a mix of before and after a
+            // concurrent ingest. A non-GET/POST method takes the write
+            // side and is refused by the route's method check.
+            String safeBody = body == null ? "" : body;
+            return "GET".equals(method)
+                    ? store.inReadLock(() -> route(method, rawPath, rawQuery, safeBody))
+                    : store.inWriteLock(() -> route(method, rawPath, rawQuery, safeBody));
         } catch (HttpError error) {
             return new Response(error.status, Json.error(error.getMessage()));
         } catch (IllegalArgumentException error) {
