@@ -140,11 +140,21 @@ future one).
       same action/subject/since/limit filters serve the library,
       CLI (`audit`) and HTTP (`GET /audit`, read-only) over one
       shared JSON shape
+- [x] Concurrency: the store is thread-safe under one fair
+      read-write lock — serving/reporting reads run in parallel,
+      mutations are exclusive, and every operation is atomic (a
+      batch is never observed half-landed, racing registrations
+      produce exactly one winner, the audit sequence stays gapless,
+      a snapshot captured mid-ingestion still restores cleanly);
+      HTTP GET routes read in parallel and POST routes write
+      exclusively, batch `Reader` IO happens before the lock, and a
+      derived transformation that tries to mutate the store is
+      refused instead of deadlocking on a lock upgrade
 
 ## Quick start
 
 ```bash
-gradle test   # 420 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 432 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
@@ -157,7 +167,8 @@ gradle test   # 420 tests: registry, TTL, point-in-time, vectors, views, batch,
               # deprecation record/store/ingest/dependence/snapshot/HTTP/CLI,
               # batch scoring order/coverage/validation, entity list,
               # CLI/HTTP batch-score gate and refusals,
-              # audit record/log/data privacy/JSON/snapshot/CLI/HTTP
+              # audit record/log/data privacy/JSON/snapshot/CLI/HTTP,
+              # concurrent ingest/serve/atomicity/read-parallelism/HTTP
 gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/freshness/
               # training-set/distribution/drift/erase/compact/lineage/
               # deprecate/reactivate/deprecated/batch-score/audit
@@ -172,7 +183,8 @@ gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # still serving), a batch score of the cohort against
               # churn@v2 with its coverage summary, then retention
               # compaction, an idempotent entity erasure, and the
-              # audit log those mutations left behind
+              # audit log those mutations left behind, then 4 writers
+              # and 4 readers against one store, audit still gapless
 ```
 
 Core semantics (definitions, TTL boundary, leakage rule) are in
@@ -204,7 +216,8 @@ batch scoring a cohort against a pinned view, and refusing a batch
 that is mostly substitutes, is in
 [docs/batch-scoring.md](docs/batch-scoring.md); what the audit log
 records, what it deliberately never carries, and how snapshots keep
-its sequences gapless is in [docs/audit.md](docs/audit.md).
+its sequences gapless is in [docs/audit.md](docs/audit.md); the thread-safety contract is in
+[docs/concurrency.md](docs/concurrency.md).
 
 ## Design notes
 
@@ -273,3 +286,7 @@ its sequences gapless is in [docs/audit.md](docs/audit.md).
   and never an entity id or a value, so the log can be shared with
   whoever needs to know how the store got its shape without handing
   them the data, and an erasure stays erased in its own proof.
+- Concurrency is a lock, not a hope: one fair read-write lock makes
+  every operation atomic, reads parallel and writers unstarvable —
+  and the transformation purity rule (pure functions of their
+  inputs) is what makes holding the read lock across user code safe.
