@@ -79,6 +79,12 @@ curl -s "$BASE/entities/user-42/explain?names=plan,avg_txn_value&at=2026-12-20T0
 curl -s "$BASE/expiry?within_days=5&at=2026-12-07T00:00:00Z"; echo
 curl -s "$BASE/expiry/avg_txn_value?within_hours=120&at=2026-12-07T00:00:00Z"; echo
 
+# Availability over a window: entity-time partition and outage
+# gaps per feature, derived inheriting its inputs' windows. Same
+# JSON shape as the CLI availability command.
+curl -s "$BASE/availability?from=2026-12-01T00:00:00Z&to=2026-12-15T00:00:00Z"; echo
+curl -s "$BASE/availability/avg_txn_value?from=2026-12-01T00:00:00Z&to=2026-12-15T00:00:00Z"; echo
+
 # Audit history: read-only, same filters and shape as the CLI.
 # since is the polling read — store last_sequence, ask for newer.
 curl -s "$BASE/audit?limit=5"; echo

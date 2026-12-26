@@ -1986,6 +1986,223 @@ public final class FeatureStore {
         return limiting == null ? entry : limitingInput(limiting);
     }
 
+    // ------------------------------------------------- availability report
+
+    /**
+     * Availability of every registered feature across every known
+     * entity over the window {@code [from, to)}, in registration
+     * order: freshness integrated over time instead of sampled at
+     * one instant, so an outage that recovered before the next
+     * freshness check is still measured. Judged by the same
+     * classification serving uses, at every point of the window —
+     * the status can only change where a value lands or a TTL runs
+     * out, so the window is cut at exactly those instants and each
+     * stretch is judged once, exactly, never sampled.
+     */
+    public AvailabilityReport availability(Instant from, Instant to) {
+        return inReadLock(() -> availabilityLocked(from, to));
+    }
+
+    private AvailabilityReport availabilityLocked(Instant from, Instant to) {
+        return buildAvailabilityReport("", featureNames(), from, to);
+    }
+
+    /** Availability of the named features, in the order given. */
+    public AvailabilityReport availability(
+            List<String> featureNames, Instant from, Instant to) {
+        return inReadLock(() -> availabilityLocked(featureNames, from, to));
+    }
+
+    private AvailabilityReport availabilityLocked(
+            List<String> featureNames, Instant from, Instant to) {
+        return buildAvailabilityReport("",
+                checkedFeatureNames(featureNames, "availability report"),
+                from, to);
+    }
+
+    /** Availability of one feature across every known entity. */
+    public FeatureAvailability availability(
+            String featureName, Instant from, Instant to) {
+        return inReadLock(() -> availabilityLocked(featureName, from, to));
+    }
+
+    private FeatureAvailability availabilityLocked(
+            String featureName, Instant from, Instant to) {
+        requireWindow(from, to);
+        return availabilityRow(featureName, from, to);
+    }
+
+    /** Availability of exactly {@code view}'s features, in view order. */
+    public AvailabilityReport availability(
+            FeatureView view, Instant from, Instant to) {
+        return inReadLock(() -> availabilityLocked(view, from, to));
+    }
+
+    private AvailabilityReport availabilityLocked(
+            FeatureView view, Instant from, Instant to) {
+        Objects.requireNonNull(view, "view");
+        return buildAvailabilityReport(view.id(), view.features(), from, to);
+    }
+
+    /**
+     * Availability of a pinned view version by name — what a deployed
+     * model actually experienced over the window. An unpublished
+     * name or version throws rather than silently reporting some
+     * other feature set.
+     */
+    public AvailabilityReport availability(
+            String viewName, int version, Instant from, Instant to) {
+        return inReadLock(() -> availabilityLocked(viewName, version, from, to));
+    }
+
+    private AvailabilityReport availabilityLocked(
+            String viewName, int version, Instant from, Instant to) {
+        FeatureView view = requireView(viewName, version);
+        return buildAvailabilityReport(view.id(), view.features(), from, to);
+    }
+
+    private AvailabilityReport buildAvailabilityReport(
+            String viewId, List<String> featureNames, Instant from, Instant to) {
+        requireWindow(from, to);
+        List<FeatureAvailability> rows = new ArrayList<>(featureNames.size());
+        for (String featureName : featureNames) {
+            rows.add(availabilityRow(featureName, from, to));
+        }
+        return new AvailabilityReport(from, to, viewId, history.size(), rows);
+    }
+
+    private FeatureAvailability availabilityRow(
+            String featureName, Instant from, Instant to) {
+        requireDefinition(featureName);
+        Duration window = Duration.between(from, to);
+        List<String> entityIds = new ArrayList<>(history.keySet());
+        Collections.sort(entityIds);
+        List<EntityAvailability> entityRows = new ArrayList<>(entityIds.size());
+        for (String entityId : entityIds) {
+            entityRows.add(entityAvailability(entityId, featureName, from, to));
+        }
+        // Worst first: the entities a pipeline fix starts with lead.
+        entityRows.sort(java.util.Comparator
+                .comparingDouble(EntityAvailability::availabilityRate)
+                .thenComparing(EntityAvailability::entityId));
+        Duration fresh = Duration.ZERO;
+        Duration stale = Duration.ZERO;
+        Duration missing = Duration.ZERO;
+        Duration unavailable = Duration.ZERO;
+        int gaps = 0;
+        int fullyCovered = 0;
+        int neverFresh = 0;
+        Duration longestGap = Duration.ZERO;
+        for (EntityAvailability row : entityRows) {
+            fresh = fresh.plus(row.fresh());
+            stale = stale.plus(row.stale());
+            missing = missing.plus(row.missing());
+            unavailable = unavailable.plus(row.unavailable());
+            gaps += row.gaps();
+            fullyCovered += row.fullyCovered() ? 1 : 0;
+            neverFresh += row.neverFresh() ? 1 : 0;
+            if (row.longestGap().compareTo(longestGap) > 0) {
+                longestGap = row.longestGap();
+            }
+        }
+        return new FeatureAvailability(
+                featureName, derived.containsKey(featureName),
+                entityIds.size(), window, fresh, stale, missing, unavailable,
+                gaps, longestGap, fullyCovered, neverFresh, entityRows);
+    }
+
+    /**
+     * One entity's partition of the window. The bucket can only
+     * change where a raw input value lands or its TTL runs out
+     * (a derived transformation sees constant inputs between those
+     * instants), so those are the cut points; each stretch between
+     * cuts is judged at its midpoint — the midpoint, not the start,
+     * because at the exact expiry instant a value is still fresh
+     * (exactly one TTL old serves) while the stretch after it is
+     * stale, and a boundary instant has zero duration either way.
+     */
+    private EntityAvailability entityAvailability(
+            String entityId, String featureName, Instant from, Instant to) {
+        java.util.TreeSet<Instant> cuts = new java.util.TreeSet<>();
+        cuts.add(from);
+        cuts.add(to);
+        for (String raw : rawInputsOf(featureName)) {
+            NavigableMap<Instant, Object> values = valuesFor(entityId, raw);
+            if (values == null) {
+                continue;
+            }
+            Duration ttl = definitions.get(raw).ttl();
+            for (Instant event : values.keySet()) {
+                if (event.isAfter(from) && event.isBefore(to)) {
+                    cuts.add(event);
+                }
+                if (ttl != null) {
+                    Instant expiry = event.plus(ttl);
+                    if (expiry.isAfter(from) && expiry.isBefore(to)) {
+                        cuts.add(expiry);
+                    }
+                }
+            }
+        }
+        Duration fresh = Duration.ZERO;
+        Duration stale = Duration.ZERO;
+        Duration missing = Duration.ZERO;
+        Duration unavailable = Duration.ZERO;
+        int gaps = 0;
+        Duration longestGap = Duration.ZERO;
+        Duration openGap = null;
+        List<Instant> points = new ArrayList<>(cuts);
+        for (int i = 0; i + 1 < points.size(); i++) {
+            Instant start = points.get(i);
+            Instant end = points.get(i + 1);
+            Duration stretch = Duration.between(start, end);
+            Instant midpoint = start.plus(stretch.dividedBy(2));
+            Bucket bucket = classify(entityId, featureName, midpoint).bucket();
+            switch (bucket) {
+                case FRESH -> fresh = fresh.plus(stretch);
+                case STALE -> stale = stale.plus(stretch);
+                case MISSING -> missing = missing.plus(stretch);
+                case UNAVAILABLE -> unavailable = unavailable.plus(stretch);
+            }
+            if (bucket == Bucket.FRESH) {
+                if (openGap != null) {
+                    gaps++;
+                    if (openGap.compareTo(longestGap) > 0) {
+                        longestGap = openGap;
+                    }
+                    openGap = null;
+                }
+            } else {
+                // Missing turning stale (or any not-fresh change of
+                // reason) is still one outage: serving defaulted
+                // throughout, so the gap stays open across it.
+                openGap = openGap == null ? stretch : openGap.plus(stretch);
+            }
+        }
+        if (openGap != null) {
+            gaps++;
+            if (openGap.compareTo(longestGap) > 0) {
+                longestGap = openGap;
+            }
+        }
+        return new EntityAvailability(
+                entityId, Duration.between(from, to),
+                fresh, stale, missing, unavailable, gaps, longestGap);
+    }
+
+    /** Raw features under a feature: itself, or its transitive raw inputs. */
+    private List<String> rawInputsOf(String featureName) {
+        DerivedFeature feature = derived.get(featureName);
+        if (feature == null) {
+            return List.of(featureName);
+        }
+        Set<String> raw = new LinkedHashSet<>();
+        for (String input : feature.inputs()) {
+            raw.addAll(rawInputsOf(input));
+        }
+        return List.copyOf(raw);
+    }
+
     // ------------------------------------------- distribution and drift
 
     /**

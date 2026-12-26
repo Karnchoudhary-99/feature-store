@@ -284,6 +284,21 @@ public final class Demo {
                 + forecast.alerts(0.9).stream()
                         .map(FeatureExpiry::featureName).toList());
 
+        // Availability: freshness samples one instant and the expiry
+        // forecast looks ahead from one; availability integrates the
+        // same judgement over a whole window. Over Dec 1–15 the
+        // Dec 3 txn/spend values are fresh for a week and stale
+        // after, so the report measures the outage a Dec 5 freshness
+        // snapshot (all fresh) and a Dec 20 one (all stale) both
+        // miss — with the gaps counted per feature.
+        AvailabilityReport availability =
+                store.availability(dec1, dec1.plus(Duration.ofDays(14)));
+        System.out.println("Availability Dec 1-15:");
+        System.out.println(availability.summary());
+        System.out.println("  alerts below 90% availability: "
+                + availability.alerts(0.9).stream()
+                        .map(FeatureAvailability::featureName).toList());
+
         // Data lifecycle: retention compaction drops history older
         // than Dec 12 but keeps the value each feature held then
         // (user-42's free plan drops behind the pro anchor), so reads

@@ -175,10 +175,24 @@ future one).
       gate exit 1) and HTTP (`GET /expiry`, `/expiry/{name}`), one
       shared JSON shape
 
+- [x] Availability report: freshness integrated over a window
+      `[from, to)` instead of sampled at one instant — per feature
+      and entity, the exact fresh/stale/missing/unavailable
+      entity-time partition (cut at event and expiry instants,
+      never sampled), outage gaps (missing turning stale is one
+      gap, because serving defaulted throughout), longest gap,
+      fully-covered and never-fresh counts, derived features
+      inheriting their inputs' windows; an outage that recovered
+      before the next freshness check is still measured; library,
+      CLI (`availability`, required `--from`/`--to`,
+      `--min-availability-rate` gate exit 1) and HTTP
+      (`GET /availability`, `/availability/{name}`), one shared
+      JSON shape
+
 ## Quick start
 
 ```bash
-gradle test   # 492 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 516 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
@@ -194,10 +208,12 @@ gradle test   # 492 tests: registry, TTL, point-in-time, vectors, views, batch,
               # audit record/log/data privacy/JSON/snapshot/CLI/HTTP,
               # concurrent ingest/serve/atomicity/read-parallelism/HTTP,
               # explanation raw/derived/agreement/JSON/CLI/HTTP,
-              # expiry forecast boundaries/projection/derived/JSON/CLI/HTTP
+              # expiry forecast boundaries/projection/derived/JSON/CLI/HTTP,
+              # availability partition/gaps/derived/JSON/CLI/HTTP
 gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/explain/
               # freshness/training-set/distribution/drift/erase/compact/
-              # lineage/deprecate/reactivate/deprecated/batch-score/audit/expiry
+              # lineage/deprecate/reactivate/deprecated/batch-score/audit/expiry/
+              # availability
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
@@ -210,7 +226,8 @@ gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # churn@v2 with its coverage summary, the explanation of
               # a stale derived entry with its culprit inputs named,
               # the expiry forecast for the next week with its
-              # projected alerts, then retention
+              # projected alerts, the availability of Dec 1-15 with its
+              # outage gaps, then retention
               # compaction, an idempotent entity erasure, and the
               # audit log those mutations left behind, then 4 writers
               # and 4 readers against one store, audit still gapless
@@ -250,7 +267,9 @@ its sequences gapless is in [docs/audit.md](docs/audit.md); the thread-safety co
 it holds, entry by entry, is in [docs/explain.md](docs/explain.md);
 which fresh values stop being fresh inside a horizon, and the
 limiting input to refresh first, is in
-[docs/expiry.md](docs/expiry.md).
+[docs/expiry.md](docs/expiry.md); availability over a window —
+the entity-time partition and outage gaps — is in
+[docs/availability.md](docs/availability.md).
 
 ## Design notes
 

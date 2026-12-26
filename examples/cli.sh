@@ -141,6 +141,16 @@ cli expiry --store "$STORE" --view churn@v1 --within-days 5 \
   --at 2026-12-07T00:00:00Z --min-projected-fresh-rate 0.9 \
   || echo "(exit $? — projected coverage gate)"
 
+# Availability: how available the pinned view was over Dec 1-15 —
+# freshness integrated over the window, so the days before the
+# values landed and after they aged out count as gaps. Both bounds
+# required; the gate run exits 1 below 90% and still prints.
+cli availability --store "$STORE" --view churn@v1 \
+  --from 2026-12-01T00:00:00Z --to 2026-12-15T00:00:00Z
+cli availability --store "$STORE" --view churn@v1 \
+  --from 2026-12-01T00:00:00Z --to 2026-12-15T00:00:00Z \
+  --min-availability-rate 0.9 || echo "(exit $? — availability gate)"
+
 cli stats --store "$STORE"
 
 # Audit history: every successful mutation the commands above made,

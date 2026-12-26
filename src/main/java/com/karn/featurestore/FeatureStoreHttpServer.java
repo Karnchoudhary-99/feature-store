@@ -71,6 +71,13 @@ import java.util.concurrent.Executors;
  *       nobody chose); {@code view} + {@code version} scope it to a
  *       pinned view, {@code GET /expiry/{name}} is one feature, and
  *       the JSON shape is the CLI {@code expiry} command's</li>
+ *   <li>{@code GET /availability?from=<instant>&to=<instant>} —
+ *       how available each feature was over the window
+ *       {@code [from, to)}: fresh/stale/missing entity-time and the
+ *       outage gaps, so an outage that recovered still counts;
+ *       {@code view} + {@code version} scope it to a pinned view,
+ *       {@code GET /availability/{name}} is one feature, and the
+ *       JSON shape is the CLI {@code availability} command's</li>
  *   <li>{@code GET /distribution?from=<instant>&to=<instant>} —
  *       per-feature distribution of observed values over the window
  *       {@code [from, to)}; {@code view} + {@code version} scope it,
@@ -217,6 +224,9 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         } else if (!path.isEmpty() && path.get(0).equals("expiry")) {
             requireMethod(method, "GET", "/expiry");
             return expiry(path, query);
+        } else if (!path.isEmpty() && path.get(0).equals("availability")) {
+            requireMethod(method, "GET", "/availability");
+            return availability(path, query);
         } else if (!path.isEmpty() && path.get(0).equals("distribution")) {
             requireMethod(method, "GET", "/distribution");
             return distribution(path, query);
@@ -691,6 +701,27 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
             case "within_hours" -> Duration.ofHours(amount);
             default -> Duration.ofMinutes(amount);
         };
+    }
+
+    // ------------------------------------------------- availability report
+
+    private Response availability(List<String> path, Map<String, String> query) {
+        Instant from = requiredInstant(query, "from");
+        Instant to = requiredInstant(query, "to");
+        if (path.size() == 2) {
+            String name = path.get(1);
+            requireKnownFeature(name);
+            return new Response(200, AvailabilityJson.renderFeature(
+                    store.availability(name, from, to), from, to));
+        }
+        if (path.size() != 1) {
+            throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+        }
+        FeatureView view = resolveView(query);
+        AvailabilityReport report = view == null
+                ? store.availability(from, to)
+                : store.availability(view, from, to);
+        return new Response(200, AvailabilityJson.render(report));
     }
 
     // ---------------------------------------------- distribution and drift
