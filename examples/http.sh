@@ -73,6 +73,12 @@ curl -s -X POST "$BASE/batch-score?view=churn&version=1&at=2026-12-05T00:00:00Z"
 curl -s "$BASE/entities/user-42/views/churn/explain?version=1&at=2026-12-20T00:00:00Z"; echo
 curl -s "$BASE/entities/user-42/explain?names=plan,avg_txn_value&at=2026-12-20T00:00:00Z"; echo
 
+# Expiry forecast: which fresh values stop being fresh inside the
+# horizon if nothing new is ingested — derived entries name the
+# limiting raw input to refresh first. Same JSON shape as the CLI.
+curl -s "$BASE/expiry?within_days=5&at=2026-12-07T00:00:00Z"; echo
+curl -s "$BASE/expiry/avg_txn_value?within_hours=120&at=2026-12-07T00:00:00Z"; echo
+
 # Audit history: read-only, same filters and shape as the CLI.
 # since is the polling read — store last_sequence, ask for newer.
 curl -s "$BASE/audit?limit=5"; echo

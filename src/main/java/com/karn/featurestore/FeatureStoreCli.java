@@ -59,6 +59,7 @@ public final class FeatureStoreCli {
                 case "batch-score" -> batchScore(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
+                case "expiry" -> expiry(rest, out);
                 case "training-set" -> trainingSet(rest, out);
                 case "distribution" -> distribution(rest, out);
                 case "drift" -> drift(rest, out);
@@ -134,6 +135,20 @@ public final class FeatureStoreCli {
                              [--at instant] [--view churn@v1 | --features a,b]
                              [--min-fresh-rate 0.9]  exit 1 when any feature
                              is below the threshold (cron-friendly alert)
+                  expiry     which fresh values stop being fresh soon,
+                             if nothing new is ingested:
+                             (--within-days N | --within-hours N |
+                              --within-minutes N)  required, never a
+                             default horizon nobody chose
+                             [--at instant] [--view churn@v1 | --features a,b]
+                             [--min-projected-fresh-rate 0.9]
+                             exit 1 when any feature's projected fresh
+                             rate at the horizon end is below the
+                             threshold — the forecast still prints, so
+                             the job sees who expires and when; a
+                             snapshot holds no derived features, so
+                             entries here are raw (the library/HTTP
+                             forecast names the limiting input)
                   training-set  export a point-in-time training set:
                              --labels file (--view churn@v1 | --features a,b)
                              --out file [--format csv|jsonl]
@@ -553,6 +568,78 @@ public final class FeatureStoreCli {
                 Json.field("fresh_rate", Json.value(freshness.freshRate())),
                 Json.field("newest_event_time", freshness.newestEventTime() == null
                         ? "null" : Json.string(freshness.newestEventTime().toString())));
+    }
+
+
+    private static int expiry(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "at", "view", "features",
+                        "within-days", "within-hours", "within-minutes",
+                        "min-projected-fresh-rate"),
+                Set.of());
+        Path path = Path.of(cli.require("store"));
+        if (cli.get("view") != null && cli.get("features") != null) {
+            throw new IllegalArgumentException("give only one of --view or --features");
+        }
+        Duration horizon = horizon(cli);
+        Instant at = cli.get("at") == null
+                ? Instant.now() : parseInstant(cli.get("at"), "at");
+        Double minProjectedRate = null;
+        if (cli.get("min-projected-fresh-rate") != null) {
+            try {
+                minProjectedRate =
+                        Double.parseDouble(cli.get("min-projected-fresh-rate"));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "--min-projected-fresh-rate needs a number between 0 and 1, got '"
+                                + cli.get("min-projected-fresh-rate") + "'");
+            }
+            if (!(minProjectedRate >= 0 && minProjectedRate <= 1)) {
+                throw new IllegalArgumentException(
+                        "--min-projected-fresh-rate must be between 0 and 1, got "
+                                + minProjectedRate);
+            }
+        }
+        FeatureStore store = load(path);
+        ExpiryForecast forecast;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            forecast = store.expiryForecast(
+                    pin[0], Integer.parseInt(pin[1]), at, horizon);
+        } else if (cli.get("features") != null) {
+            forecast = store.expiryForecast(
+                    parseNameList(cli.get("features"), "features"), at, horizon);
+        } else {
+            forecast = store.expiryForecast(at, horizon);
+        }
+        out.println(ExpiryJson.render(forecast));
+        // Operational signal, cron-friendly like freshness: the
+        // forecast printed either way, exit 1 says "coverage decays
+        // below the floor inside this horizon — refresh the pipeline
+        // before the defaults start", and the entries name who.
+        return minProjectedRate != null
+                && !forecast.alerts(minProjectedRate).isEmpty() ? 1 : 0;
+    }
+
+    /** Exactly one --within-* flag; the horizon is never defaulted. */
+    private static Duration horizon(CliArgs cli) {
+        String days = cli.get("within-days");
+        String hours = cli.get("within-hours");
+        String minutes = cli.get("within-minutes");
+        int given = (days == null ? 0 : 1) + (hours == null ? 0 : 1)
+                + (minutes == null ? 0 : 1);
+        if (given != 1) {
+            throw new IllegalArgumentException(
+                    "give exactly one of --within-days, --within-hours, "
+                            + "--within-minutes (the horizon is never defaulted)");
+        }
+        if (days != null) {
+            return Duration.ofDays(positiveLong(days, "within-days"));
+        }
+        if (hours != null) {
+            return Duration.ofHours(positiveLong(hours, "within-hours"));
+        }
+        return Duration.ofMinutes(positiveLong(minutes, "within-minutes"));
     }
 
     /** Parses a view pin like {@code churn@v1} into {name, version}. */

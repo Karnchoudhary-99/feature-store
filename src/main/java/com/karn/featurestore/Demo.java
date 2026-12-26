@@ -267,6 +267,23 @@ public final class Demo {
                 System.out.println("    input " + input.summary()
                         + (input.deprecated() ? " [deprecated]" : "")));
 
+        // Expiry forecast: freshness says where serving already
+        // defaults; the forecast says where it is about to. Judged
+        // at Dec 6 over the next week, user-42's txn/spend values
+        // (recorded Dec 3, 7-day TTL) and the derived values built
+        // on them stop being fresh on Dec 10 if nothing new lands —
+        // named now, while the pipeline can still be fixed, with
+        // the limiting raw input to refresh first. plan and
+        // is_active have no TTL and never expire.
+        ExpiryForecast forecast = store.expiryForecast(dec5, Duration.ofDays(7));
+        System.out.println("Expiry forecast over the next 7 days:");
+        System.out.println(forecast.summary());
+        forecast.soonestEntries().forEach(entry ->
+                System.out.println("  expiring: " + entry.summary()));
+        System.out.println("  alerts below 90% projected fresh: "
+                + forecast.alerts(0.9).stream()
+                        .map(FeatureExpiry::featureName).toList());
+
         // Data lifecycle: retention compaction drops history older
         // than Dec 12 but keeps the value each feature held then
         // (user-42's free plan drops behind the pro anchor), so reads

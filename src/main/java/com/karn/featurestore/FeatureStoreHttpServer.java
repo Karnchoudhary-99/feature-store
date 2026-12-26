@@ -8,6 +8,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -62,6 +63,14 @@ import java.util.concurrent.Executors;
  *       staleness/coverage across every known entity at that instant
  *       (default now); {@code view} + {@code version} scope it to a
  *       pinned view, {@code GET /freshness/{name}} is one feature</li>
+ *   <li>{@code GET /expiry?within_days=5&at=<instant>} — which
+ *       currently-fresh values stop being fresh inside the horizon
+ *       if nothing new is ingested (exactly one of
+ *       {@code within_days} / {@code within_hours} /
+ *       {@code within_minutes}, required — never a default horizon
+ *       nobody chose); {@code view} + {@code version} scope it to a
+ *       pinned view, {@code GET /expiry/{name}} is one feature, and
+ *       the JSON shape is the CLI {@code expiry} command's</li>
  *   <li>{@code GET /distribution?from=<instant>&to=<instant>} —
  *       per-feature distribution of observed values over the window
  *       {@code [from, to)}; {@code view} + {@code version} scope it,
@@ -205,6 +214,9 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         } else if (!path.isEmpty() && path.get(0).equals("freshness")) {
             requireMethod(method, "GET", "/freshness");
             return freshness(path, query);
+        } else if (!path.isEmpty() && path.get(0).equals("expiry")) {
+            requireMethod(method, "GET", "/expiry");
+            return expiry(path, query);
         } else if (!path.isEmpty() && path.get(0).equals("distribution")) {
             requireMethod(method, "GET", "/distribution");
             return distribution(path, query);
@@ -615,6 +627,70 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                 Json.field("missing_entities", Json.stringArray(row.missingEntityIds())),
                 Json.field("unavailable_entities",
                         Json.stringArray(row.unavailableEntityIds())));
+    }
+
+
+    // ----------------------------------------------------- expiry forecast
+
+    private Response expiry(List<String> path, Map<String, String> query) {
+        Instant at = parseAt(query.get("at"));
+        Duration horizon = horizon(query);
+        if (path.size() == 2) {
+            String name = path.get(1);
+            requireKnownFeature(name);
+            return new Response(200, ExpiryJson.renderFeature(
+                    store.expiry(name, at, horizon), at, horizon));
+        }
+        if (path.size() != 1) {
+            throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+        }
+        FeatureView view = resolveView(query);
+        ExpiryForecast forecast = view == null
+                ? store.expiryForecast(at, horizon)
+                : store.expiryForecast(view, at, horizon);
+        return new Response(200, ExpiryJson.render(forecast));
+    }
+
+    /**
+     * Exactly one of within_days / within_hours / within_minutes, a
+     * positive whole number — the horizon is required, never
+     * defaulted to a window nobody chose, matching the CLI.
+     */
+    private Duration horizon(Map<String, String> query) {
+        String[] params = {"within_days", "within_hours", "within_minutes"};
+        String given = null;
+        for (String param : params) {
+            if (query.containsKey(param)) {
+                if (given != null) {
+                    throw new HttpError(400,
+                            "give exactly one of within_days, within_hours, "
+                                    + "within_minutes");
+                }
+                given = param;
+            }
+        }
+        if (given == null) {
+            throw new HttpError(400,
+                    "one of within_days, within_hours, within_minutes is "
+                            + "required (the horizon is never defaulted)");
+        }
+        long amount;
+        try {
+            amount = Long.parseLong(query.get(given).strip());
+        } catch (NumberFormatException e) {
+            throw new HttpError(400,
+                    "'" + given + "' must be a positive whole number, got '"
+                            + query.get(given) + "'");
+        }
+        if (amount <= 0) {
+            throw new HttpError(400,
+                    "'" + given + "' must be positive, got " + amount);
+        }
+        return switch (given) {
+            case "within_days" -> Duration.ofDays(amount);
+            case "within_hours" -> Duration.ofHours(amount);
+            default -> Duration.ofMinutes(amount);
+        };
     }
 
     // ---------------------------------------------- distribution and drift

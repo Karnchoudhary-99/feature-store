@@ -162,11 +162,23 @@ future one).
       `--require-fully-observed` gate exit 1) and HTTP
       (`/entities/{id}/explain`, `/entities/{id}/views/{name}/explain`),
       one shared JSON shape
+- [x] Expiry forecast: freshness's forward-looking twin — which
+      currently-fresh values stop being fresh inside a horizon if
+      nothing new is ingested, soonest first, with the projected
+      fresh rate at the horizon end (half-open horizon, so the
+      projection agrees with freshness then) and, for a derived
+      feature, the limiting raw input to refresh first, named
+      through chains; already-defaulted entities are counted, never
+      listed, a future-dated refresh does not flatter the forecast,
+      and no-TTL values never expire; library, CLI (`expiry`,
+      required `--within-*` horizon, `--min-projected-fresh-rate`
+      gate exit 1) and HTTP (`GET /expiry`, `/expiry/{name}`), one
+      shared JSON shape
 
 ## Quick start
 
 ```bash
-gradle test   # 464 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 492 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
@@ -181,10 +193,11 @@ gradle test   # 464 tests: registry, TTL, point-in-time, vectors, views, batch,
               # CLI/HTTP batch-score gate and refusals,
               # audit record/log/data privacy/JSON/snapshot/CLI/HTTP,
               # concurrent ingest/serve/atomicity/read-parallelism/HTTP,
-              # explanation raw/derived/agreement/JSON/CLI/HTTP
+              # explanation raw/derived/agreement/JSON/CLI/HTTP,
+              # expiry forecast boundaries/projection/derived/JSON/CLI/HTTP
 gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/explain/
               # freshness/training-set/distribution/drift/erase/compact/
-              # lineage/deprecate/reactivate/deprecated/batch-score/audit
+              # lineage/deprecate/reactivate/deprecated/batch-score/audit/expiry
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
@@ -196,7 +209,8 @@ gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # still serving), a batch score of the cohort against
               # churn@v2 with its coverage summary, the explanation of
               # a stale derived entry with its culprit inputs named,
-              # then retention
+              # the expiry forecast for the next week with its
+              # projected alerts, then retention
               # compaction, an idempotent entity erasure, and the
               # audit log those mutations left behind, then 4 writers
               # and 4 readers against one store, audit still gapless
@@ -233,7 +247,10 @@ that is mostly substitutes, is in
 records, what it deliberately never carries, and how snapshots keep
 its sequences gapless is in [docs/audit.md](docs/audit.md); the thread-safety contract is in
 [docs/concurrency.md](docs/concurrency.md); why a vector holds what
-it holds, entry by entry, is in [docs/explain.md](docs/explain.md).
+it holds, entry by entry, is in [docs/explain.md](docs/explain.md);
+which fresh values stop being fresh inside a horizon, and the
+limiting input to refresh first, is in
+[docs/expiry.md](docs/expiry.md).
 
 ## Design notes
 
