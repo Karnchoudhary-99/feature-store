@@ -60,6 +60,7 @@ public final class FeatureStoreCli {
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
                 case "expiry" -> expiry(rest, out);
+                case "availability" -> availability(rest, out);
                 case "training-set" -> trainingSet(rest, out);
                 case "distribution" -> distribution(rest, out);
                 case "drift" -> drift(rest, out);
@@ -149,6 +150,17 @@ public final class FeatureStoreCli {
                              snapshot holds no derived features, so
                              entries here are raw (the library/HTTP
                              forecast names the limiting input)
+                  availability  how available each feature was over a
+                             window: --from instant --to instant
+                             (both required, window is [from, to))
+                             [--view churn@v1 | --features a,b]
+                             [--min-availability-rate 0.9]
+                             exit 1 when any feature's availability
+                             over the window is below the threshold —
+                             the report still prints, so the job sees
+                             the gaps; freshness samples one instant,
+                             this integrates the whole window, so an
+                             outage that recovered still counts
                   training-set  export a point-in-time training set:
                              --labels file (--view churn@v1 | --features a,b)
                              --out file [--format csv|jsonl]
@@ -619,6 +631,56 @@ public final class FeatureStoreCli {
         // before the defaults start", and the entries name who.
         return minProjectedRate != null
                 && !forecast.alerts(minProjectedRate).isEmpty() ? 1 : 0;
+    }
+
+    private static int availability(String[] args, PrintStream out)
+            throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "from", "to", "view", "features",
+                        "min-availability-rate"),
+                Set.of());
+        Path path = Path.of(cli.require("store"));
+        if (cli.get("view") != null && cli.get("features") != null) {
+            throw new IllegalArgumentException("give only one of --view or --features");
+        }
+        // Both bounds required, never defaulted to a window nobody
+        // chose — an availability number without its window is a
+        // rumour.
+        Instant from = parseInstant(cli.require("from"), "from");
+        Instant to = parseInstant(cli.require("to"), "to");
+        Double minRate = null;
+        if (cli.get("min-availability-rate") != null) {
+            try {
+                minRate = Double.parseDouble(cli.get("min-availability-rate"));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "--min-availability-rate needs a number between 0 and 1, got '"
+                                + cli.get("min-availability-rate") + "'");
+            }
+            if (!(minRate >= 0 && minRate <= 1)) {
+                throw new IllegalArgumentException(
+                        "--min-availability-rate must be between 0 and 1, got "
+                                + minRate);
+            }
+        }
+        FeatureStore store = load(path);
+        AvailabilityReport report;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            report = store.availability(
+                    pin[0], Integer.parseInt(pin[1]), from, to);
+        } else if (cli.get("features") != null) {
+            report = store.availability(
+                    parseNameList(cli.get("features"), "features"), from, to);
+        } else {
+            report = store.availability(from, to);
+        }
+        out.println(AvailabilityJson.render(report));
+        // Operational signal, cron-friendly like freshness: the
+        // report printed either way, exit 1 says "coverage over
+        // this window fell below the floor" — and the gaps in the
+        // report say where.
+        return minRate != null && !report.alerts(minRate).isEmpty() ? 1 : 0;
     }
 
     /** Exactly one --within-* flag; the horizon is never defaulted. */
