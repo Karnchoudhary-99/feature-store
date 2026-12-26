@@ -33,7 +33,8 @@ import java.util.TreeSet;
  * {"kind":"view","name":"churn","version":1,"features":"plan,is_active","description":"…"}
  * {"kind":"value","entity_id":"user-42","feature":"plan","value":"pro","event_time":"2026-12-11T00:00:00Z"}
  * {"kind":"deprecation","feature":"txn_count_7d","reason":"superseded","replacement":"txn_count_28d","deprecated_at":"2026-12-20T00:00:00Z"}
- * {"kind":"end","features":1,"derived":1,"views":1,"values":1,"entities":1,"deprecated":1}
+ * {"kind":"audit","sequence":1,"action":"FEATURE_REGISTERED","subject":"plan","detail":"type=CATEGORICAL default=free ttl=none"}
+ * {"kind":"end","features":1,"derived":1,"views":1,"values":1,"entities":1,"deprecated":1,"audit":1}
  * </pre>
  *
  * <p>Definitions are written in registration order (a derived
@@ -49,6 +50,14 @@ import java.util.TreeSet;
  * its inputs; restoring asks the caller to supply the transformations
  * again by name, and refuses — naming what is missing — rather than
  * inventing a computation or silently dropping the feature.
+ *
+ * <p>The audit log rides along as {@code audit} lines after the
+ * deprecations, restored verbatim (replaying the snapshot writes no
+ * fresh events), so sequences continue across a save/restore
+ * instead of restarting at 1 and colliding with history. A snapshot
+ * taken before audit lines existed — or of a store where nothing
+ * has happened yet — has none and loads with an empty log, exactly
+ * like deprecations and constraints before it.
  *
  * <p>Declared value constraints ride along as optional
  * {@code min}/{@code max} (numeric) or {@code allowed} (categorical,
@@ -155,6 +164,16 @@ public final class StoreSnapshot {
                             Json.string(deprecation.deprecatedAt().toString()))));
         }
 
+        for (AuditEvent event : store.auditLog()) {
+            lines.add(Json.object(
+                    Json.field("kind", Json.string("audit")),
+                    Json.field("sequence", Long.toString(event.sequence())),
+                    Json.field("action", Json.string(event.action().name())),
+                    Json.field("subject", event.subject() == null
+                            ? "null" : Json.string(event.subject())),
+                    Json.field("detail", Json.string(event.detail()))));
+        }
+
         SnapshotStats stats = stats(store);
         List<String> endFields = new ArrayList<>(List.of(
                 Json.field("kind", Json.string("end")),
@@ -166,6 +185,10 @@ public final class StoreSnapshot {
         if (!store.deprecatedFeatures().isEmpty()) {
             endFields.add(Json.field("deprecated",
                     Integer.toString(store.deprecatedFeatures().size())));
+        }
+        if (!store.auditLog().isEmpty()) {
+            endFields.add(Json.field("audit",
+                    Integer.toString(store.auditLog().size())));
         }
         lines.add(Json.object(endFields.toArray(new String[0])));
         return String.join("\n", lines) + "\n";
@@ -187,9 +210,14 @@ public final class StoreSnapshot {
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(transformations, "transformations");
         FeatureStore store = new FeatureStore();
+        // Replaying the snapshot is not new history: the original
+        // audit log is carried in the file and restored verbatim.
+        store.suppressAuditRecording(true);
+        List<AuditEvent> auditEvents = new ArrayList<>();
         Set<String> seenValues = new HashSet<>();
         Set<String> derivedInSnapshot = new TreeSet<>();
-        int phase = 0; // 0 header, 1 definitions, 2 views, 3 values, 4 deprecations, 5 end
+        int phase = 0; // 0 header, 1 definitions, 2 views, 3 values,
+        // 4 deprecations, 5 audit, 6 end
         boolean ended = false;
         String[] lines = snapshot.split("\n", -1);
         for (int i = 0; i < lines.length; i++) {
@@ -293,16 +321,41 @@ public final class StoreSnapshot {
                                 (String) replacement,
                                 instantField(row, "deprecated_at", lineNo)));
                     }
+                    case "audit" -> {
+                        if (phase < 1 || phase > 5) {
+                            throw corrupt(lineNo, "'audit' line out of order;"
+                                    + " audit lines follow definitions, views,"
+                                    + " values and deprecations");
+                        }
+                        phase = 5;
+                        requireKeys(row, lineNo,
+                                "kind", "sequence", "action", "subject", "detail");
+                        Object subject = row.get("subject");
+                        if (subject != null && !(subject instanceof String)) {
+                            throw corrupt(lineNo, "field 'subject' must be a string"
+                                    + " or null, got " + subject);
+                        }
+                        AuditAction action;
+                        try {
+                            action = AuditAction.valueOf(stringField(row, "action", lineNo));
+                        } catch (IllegalArgumentException e) {
+                            throw corrupt(lineNo, "unknown audit action '"
+                                    + row.get("action") + "'");
+                        }
+                        auditEvents.add(new AuditEvent(
+                                intField(row, "sequence", lineNo), action,
+                                (String) subject, stringField(row, "detail", lineNo)));
+                    }
                     case "end" -> {
                         if (phase < 1) {
                             throw corrupt(lineNo, "'end' line before the header");
                         }
-                        phase = 5;
+                        phase = 6;
                         ended = true;
                         requireKeysWithOptional(row, lineNo,
                                 Set.of("kind", "features", "derived",
                                         "views", "values", "entities"),
-                                Set.of("deprecated"));
+                                Set.of("deprecated", "audit"));
                         SnapshotStats declared = new SnapshotStats(
                                 intField(row, "features", lineNo),
                                 intField(row, "derived", lineNo),
@@ -316,6 +369,15 @@ public final class StoreSnapshot {
                                     + declaredDeprecated + " does not match the "
                                     + store.deprecatedFeatures().size()
                                     + " deprecation line(s) in the snapshot body"
+                                    + "; the file is truncated or was edited");
+                        }
+                        int declaredAudit = row.containsKey("audit")
+                                ? intField(row, "audit", lineNo) : 0;
+                        if (declaredAudit != auditEvents.size()) {
+                            throw corrupt(lineNo, "closing audit count "
+                                    + declaredAudit + " does not match the "
+                                    + auditEvents.size()
+                                    + " audit line(s) in the snapshot body"
                                     + "; the file is truncated or was edited");
                         }
                         SnapshotStats actual = stats(store);
@@ -341,6 +403,12 @@ public final class StoreSnapshot {
             throw new IllegalArgumentException(
                     "snapshot has no closing 'end' line; it is truncated");
         }
+        try {
+            store.restoreAuditLog(auditEvents);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("snapshot audit log: " + e.getMessage());
+        }
+        store.suppressAuditRecording(false);
         Set<String> extra = new TreeSet<>(transformations.keySet());
         extra.removeAll(derivedInSnapshot);
         if (!extra.isEmpty()) {

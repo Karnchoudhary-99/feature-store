@@ -57,6 +57,13 @@ public final class FeatureStore {
      * 100,000-row backfill is one line of history, not 100,000.
      */
     private boolean auditIngestRows = true;
+    /**
+     * While a snapshot restores, replaying its definitions, values
+     * and deprecations must not write fresh audit events — the
+     * snapshot carries the original log, which is restored verbatim
+     * afterwards so sequences continue where they left off.
+     */
+    private boolean auditSuppressed = false;
 
     // ------------------------------------------------------------- registry
 
@@ -401,7 +408,35 @@ public final class FeatureStore {
     }
 
     private void recordAudit(AuditAction action, String subject, String detail) {
-        auditLog.add(new AuditEvent(auditLog.size() + 1L, action, subject, detail));
+        if (!auditSuppressed) {
+            auditLog.add(new AuditEvent(auditLog.size() + 1L, action, subject, detail));
+        }
+    }
+
+    /** For {@link StoreSnapshot} restore only: replay without recording. */
+    void suppressAuditRecording(boolean suppressed) {
+        auditSuppressed = suppressed;
+    }
+
+    /**
+     * For {@link StoreSnapshot} restore only: installs the log the
+     * snapshot carried, verbatim. Sequences must be gapless from 1 —
+     * a log with a hole in it is not history, it is a rumour.
+     */
+    void restoreAuditLog(List<AuditEvent> events) {
+        if (!auditLog.isEmpty()) {
+            throw new IllegalStateException(
+                    "audit log can only be restored into a store with no events yet");
+        }
+        for (int i = 0; i < events.size(); i++) {
+            if (events.get(i).sequence() != i + 1L) {
+                throw new IllegalArgumentException(
+                        "audit sequence " + events.get(i).sequence()
+                                + " is out of place; expected " + (i + 1)
+                                + " — the log must be gapless from 1");
+            }
+        }
+        auditLog.addAll(events);
     }
 
     private static String definitionDetail(FeatureDef def) {
