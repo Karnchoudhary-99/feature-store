@@ -49,6 +49,8 @@ public final class FeatureStore {
     /** entityId -> featureName -> eventTime -> value */
     private final Map<String, Map<String, NavigableMap<Instant, Object>>> history =
             new LinkedHashMap<>();
+    /** Every successful mutation, in the order it happened. See {@link AuditEvent}. */
+    private final List<AuditEvent> auditLog = new ArrayList<>();
 
     // ------------------------------------------------------------- registry
 
@@ -63,6 +65,7 @@ public final class FeatureStore {
             throw new IllegalStateException(
                     "feature '" + def.name() + "' is already registered; definitions are immutable");
         }
+        recordAudit(AuditAction.FEATURE_REGISTERED, def.name(), definitionDetail(def));
     }
 
     public Optional<FeatureDef> definition(String featureName) {
@@ -105,6 +108,9 @@ public final class FeatureStore {
                             + "' is already registered; definitions are immutable");
         }
         derived.put(feature.name(), feature);
+        recordAudit(AuditAction.DERIVED_FEATURE_REGISTERED, feature.name(),
+                definitionDetail(feature.definition())
+                        + " inputs=" + String.join(",", feature.inputs()));
     }
 
     /** Whether {@code featureName} is computed rather than ingested. */
@@ -161,6 +167,11 @@ public final class FeatureStore {
             }
         }
         deprecations.put(deprecation.feature(), deprecation);
+        recordAudit(AuditAction.FEATURE_DEPRECATED, deprecation.feature(),
+                "deprecated_at=" + deprecation.deprecatedAt()
+                        + " replacement=" + (deprecation.replacement() == null
+                                ? "none" : deprecation.replacement())
+                        + " reason=" + deprecation.reason());
         return deprecation;
     }
 
@@ -185,6 +196,9 @@ public final class FeatureStore {
             throw new IllegalStateException(
                     "feature '" + featureName + "' is not deprecated; nothing to reactivate");
         }
+        recordAudit(AuditAction.FEATURE_REACTIVATED, featureName,
+                "lifted_deprecation_from=" + removed.deprecatedAt()
+                        + " reason_was=" + removed.reason());
         return removed;
     }
 
@@ -281,6 +295,8 @@ public final class FeatureStore {
                             + " or higher instead of v" + view.version());
         }
         versions.put(view.version(), view);
+        recordAudit(AuditAction.VIEW_PUBLISHED, view.id(),
+                "features=" + String.join(",", view.features()));
     }
 
     /** The newest published version of a view, if any. */
@@ -322,6 +338,74 @@ public final class FeatureStore {
                         + (views.containsKey(viewName)
                                 ? "; published versions are " + viewVersions(viewName)
                                 : "; no view named '" + viewName + "' is published")));
+    }
+
+    // ---------------------------------------------------------------- audit
+
+    /**
+     * The audit log: every successful mutation this store has
+     * accepted, oldest first, sequences gapless from 1. Reads and
+     * refused operations are not recorded — they changed nothing.
+     * No event carries an entity id or an ingested value (see
+     * {@link AuditEvent}), so the log can be shared with whoever
+     * needs to know how the store got its shape without handing
+     * them the data itself.
+     */
+    public List<AuditEvent> auditLog() {
+        return List.copyOf(auditLog);
+    }
+
+    /** Only the events of one kind, oldest first. */
+    public List<AuditEvent> auditLog(AuditAction action) {
+        Objects.requireNonNull(action, "action");
+        return auditLog.stream().filter(event -> event.action() == action).toList();
+    }
+
+    /**
+     * Only the events naming one subject — a feature name, or a
+     * pinned view id ({@code churn@v2}). An unknown subject returns
+     * an empty list rather than an error: subjects include views and
+     * retired features, and "nothing ever happened to it" is a
+     * legitimate answer here, unlike lineage where empty would read
+     * as safe to drop.
+     */
+    public List<AuditEvent> auditLogFor(String subject) {
+        Objects.requireNonNull(subject, "subject");
+        return auditLog.stream()
+                .filter(event -> subject.equals(event.subject())).toList();
+    }
+
+    /**
+     * Events after {@code sequence} — the polling read: remember
+     * {@link #lastAuditSequence()} and ask for what came since.
+     * {@code auditSince(0)} is the whole log.
+     */
+    public List<AuditEvent> auditSince(long sequence) {
+        if (sequence < 0) {
+            throw new IllegalArgumentException(
+                    "audit sequence must not be negative, got " + sequence);
+        }
+        return auditLog.stream()
+                .filter(event -> event.sequence() > sequence).toList();
+    }
+
+    /** The newest event's sequence, or 0 when nothing has happened yet. */
+    public long lastAuditSequence() {
+        return auditLog.isEmpty() ? 0 : auditLog.get(auditLog.size() - 1).sequence();
+    }
+
+    private void recordAudit(AuditAction action, String subject, String detail) {
+        auditLog.add(new AuditEvent(auditLog.size() + 1L, action, subject, detail));
+    }
+
+    private static String definitionDetail(FeatureDef def) {
+        String detail = "type=" + def.type()
+                + " default=" + def.defaultValue()
+                + " ttl=" + (def.ttl() == null ? "none" : def.ttl());
+        if (!def.constraints().isEmpty()) {
+            detail += " domain=" + def.constraints().describe();
+        }
+        return detail;
     }
 
     // -------------------------------------------------------------- lineage
