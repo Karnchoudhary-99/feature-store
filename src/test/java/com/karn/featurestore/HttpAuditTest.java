@@ -55,10 +55,14 @@ class HttpAuditTest {
             FeatureStoreHttpServer.Response ingest = http.post("/ingest",
                     "{\"entity_id\":\"user-43\",\"feature\":\"plan\","
                             + "\"value\":\"team\",\"event_time\":\"2026-12-12T00:00:00Z\"}");
-            assertEquals(200, ingest.status(), ingest.json());
+            assertEquals(201, ingest.status(), ingest.json());
             FeatureStoreHttpServer.Response audit = http.get("/audit?since=11");
             assertTrue(audit.json().contains("\"count\":1"), audit.json());
-            assertTrue(audit.json().contains("VALUE_INGESTED"), audit.json());
+            // POST /ingest is one JSONL row through the batch path,
+            // so the log records it as the batch it was.
+            assertTrue(audit.json().contains("BATCH_INGESTED"), audit.json());
+            assertTrue(audit.json().contains(
+                    "format=jsonl total_rows=1 ingested=1 rejected=0"), audit.json());
             assertFalse(audit.json().contains("user-43"), audit.json());
         }
     }
