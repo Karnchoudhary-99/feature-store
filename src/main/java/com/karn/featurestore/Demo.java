@@ -253,6 +253,20 @@ public final class Demo {
                         + (row.fullyObserved() ? ""
                                 : " defaulted " + row.features().defaulted())));
 
+        // Serving explanation: "defaulted" alone cannot tell a
+        // stopped pipeline from a never-covered entity, so the same
+        // vector can be explained entry by entry — status, the event
+        // and TTL behind it, and for the derived avg_txn_value the
+        // input explanations nested, naming the culprits. On Dec 20
+        // both inputs are stale (and txn_count_7d is the retired
+        // feature, flagged, still serving its history).
+        VectorExplanation explained = store.explain("user-42",
+                List.of("plan", "avg_txn_value"), dec20);
+        System.out.println("Explanation: " + explained.summary());
+        explained.entry("avg_txn_value").orElseThrow().inputs().forEach(input ->
+                System.out.println("    input " + input.summary()
+                        + (input.deprecated() ? " [deprecated]" : "")));
+
         // Data lifecycle: retention compaction drops history older
         // than Dec 12 but keeps the value each feature held then
         // (user-42's free plan drops behind the pro anchor), so reads
