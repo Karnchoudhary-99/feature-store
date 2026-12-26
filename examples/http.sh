@@ -60,3 +60,9 @@ curl -s "$BASE/features/txn_count_7d/lineage"; echo
 # through the library or CLI, never an unauthenticated route.
 curl -s "$BASE/features/txn_count_7d"; echo
 curl -s "$BASE/deprecated"; echo
+
+# Batch scoring: POST the cohort (one entity id per line) against a
+# pinned view; the coverage summary leads the response. names=a,b
+# scores an ad-hoc feature list instead of a view.
+curl -s -X POST "$BASE/batch-score?view=churn&version=1&at=2026-12-05T00:00:00Z" \
+  -H 'Content-Type: text/plain' --data-binary @examples/entities.txt; echo

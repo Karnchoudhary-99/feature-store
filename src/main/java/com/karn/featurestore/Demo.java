@@ -235,6 +235,20 @@ public final class Demo {
         store.deprecatedUsage().forEach(usage ->
                 System.out.println("  retirement checklist: " + usage.summary()));
 
+        // Batch scoring: the nightly job scores the whole cohort
+        // against the pinned churn@v2 at one instant — same assembly
+        // path as single serving, rows in cohort order, and the
+        // coverage summary up front. The ghost entity scores as a
+        // fully defaulted row, named as such, instead of vanishing
+        // or failing the run.
+        BatchScoreResult cohort = store.batchScore(
+                List.of("user-42", "user-43", "ghost"), "churn", 2, dec5);
+        System.out.println("Batch score: " + cohort.summary());
+        cohort.rows().forEach(row -> System.out.println(
+                "  " + row.entityId() + " " + row.features().values()
+                        + (row.fullyObserved() ? ""
+                                : " defaulted " + row.features().defaulted())));
+
         // Data lifecycle: retention compaction drops history older
         // than Dec 12 but keeps the value each feature held then
         // (user-42's free plan drops behind the pro anchor), so reads
