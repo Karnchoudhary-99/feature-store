@@ -40,6 +40,7 @@ All commands take `--store <path>` (flags accept `--name value` and
 | `reactivate` | `--feature name` | Undo a deprecation. Reactivating a feature that is not deprecated exits 2. |
 | `deprecated` | | Retirement checklist: every deprecated feature with the published view versions still depending on it (`still_in_use`, direct/affected views). A snapshot holds no derived features, so dependence here is direct naming only. |
 | `batch-score` | `(--entities a,b,c \| --entities-file path) (--features a,b,c \| --view churn@v1) [--at instant] [--min-fully-observed-rate 0.9]` | Score a cohort at one instant (see [batch-scoring.md](batch-scoring.md)). Entities file is one id per line (`#` comments ignored, duplicates refused with line numbers). Coverage summary leads the JSON; with the rate gate, rows still print but exit is 1 below the threshold. |
+| `audit` | `[--action feature-deprecated] [--subject plan\|churn@v1] [--since sequence] [--limit N]` | The audit log: every successful mutation, oldest first, sequences gapless from 1 (see [audit.md](audit.md)). Filters combine; `--limit` keeps the newest. An unknown `--action` exits 2 listing the valid names. No event carries an entity id or a value. |
 | `lineage` | `--feature name` | What the feature reads, what reads it, and which view versions a change affects (see [lineage.md](lineage.md)). A snapshot holds no derived features, so dependents are empty here; unknown features exit 2, never an empty lineage. |
 
 ## Exit codes
