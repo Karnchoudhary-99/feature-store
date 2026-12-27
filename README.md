@@ -189,10 +189,25 @@ future one).
       (`GET /availability`, `/availability/{name}`), one shared
       JSON shape
 
+- [x] Feature timeline: one entity's observed history for one
+      feature, oldest first — every value serving could ever have
+      returned, each entry's serving span (`next_event_time`) and
+      last fresh instant (`fresh_through`, exactly-one-TTL-old
+      still fresh), and the stale gaps between ageing out and the
+      next arrival, summed; defaults are never entries, an unknown
+      entity is empty and an unknown feature an error, window
+      `[from, to)` on event time with a newest-limit whose
+      truncation is stated (`total_matching`); a derived feature's
+      timeline is reconstructed from its transitive raw inputs'
+      change points judged by the serving rules (a failed or
+      stale-input change ends the previous entry without creating
+      one); library, CLI (`timeline`) and HTTP
+      (`GET /entities/{id}/timeline`), one shared JSON shape
+
 ## Quick start
 
 ```bash
-gradle test   # 516 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 543 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
@@ -209,11 +224,12 @@ gradle test   # 516 tests: registry, TTL, point-in-time, vectors, views, batch,
               # concurrent ingest/serve/atomicity/read-parallelism/HTTP,
               # explanation raw/derived/agreement/JSON/CLI/HTTP,
               # expiry forecast boundaries/projection/derived/JSON/CLI/HTTP,
-              # availability partition/gaps/derived/JSON/CLI/HTTP
+              # availability partition/gaps/derived/JSON/CLI/HTTP,
+              # timeline raw/derived/JSON/CLI/HTTP
 gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/explain/
               # freshness/training-set/distribution/drift/erase/compact/
               # lineage/deprecate/reactivate/deprecated/batch-score/audit/expiry/
-              # availability
+              # availability/timeline
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
@@ -227,7 +243,8 @@ gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # a stale derived entry with its culprit inputs named,
               # the expiry forecast for the next week with its
               # projected alerts, the availability of Dec 1-15 with its
-              # outage gaps, then retention
+              # outage gaps, the spend and derived avg timelines
+              # with their stale gap, then retention
               # compaction, an idempotent entity erasure, and the
               # audit log those mutations left behind, then 4 writers
               # and 4 readers against one store, audit still gapless
@@ -269,7 +286,9 @@ which fresh values stop being fresh inside a horizon, and the
 limiting input to refresh first, is in
 [docs/expiry.md](docs/expiry.md); availability over a window —
 the entity-time partition and outage gaps — is in
-[docs/availability.md](docs/availability.md).
+[docs/availability.md](docs/availability.md); one entity's
+observed history for one feature, serving spans and stale gaps
+included, is in [docs/timeline.md](docs/timeline.md).
 
 ## Design notes
 
