@@ -170,6 +170,15 @@ cli diff --store "$STORE" --entity user-42 --view churn@v1 \
   --from 2026-12-06T00:00:00Z --to 2026-12-21T00:00:00Z \
   --fail-on-change || echo "(exit $? — inputs changed gate)"
 
+# Correlation: how the numeric features move together across
+# entities. Only user-42 ever had a txn count and nobody has a
+# 28-day count yet, so the one pair is insufficient_data — stated
+# with null coefficients, never 0 — plan is named as skipped, and
+# the redundancy gate passes because undefined is not redundant.
+cli correlation --store "$STORE" --at 2026-12-05T00:00:00Z
+cli correlation --store "$STORE" --pair txn_count_7d,txn_count_28d \
+  --at 2026-12-05T00:00:00Z --max-abs-pearson 0.9
+
 cli stats --store "$STORE"
 
 # Audit history: every successful mutation the commands above made,
