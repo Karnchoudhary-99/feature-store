@@ -232,10 +232,25 @@ future one).
       (`GET /correlation`, `/correlation/pair`), one shared JSON
       shape
 
+- [x] Cohort search: which entities' fresh observed values
+      satisfy every condition at one instant — predicates
+      AND-combined across types (ordering numeric-only, one
+      feature twice bounds a range), judged by the serving rules
+      so an entity defaulted on any condition feature is
+      excluded and counted, never matched on its default (a
+      `spend_7d = 0` search finds observed zero spenders, not
+      broken pipelines), derived features judged through their
+      inputs, matches carrying the values that satisfied the
+      conditions, and a limit that caps the listed matches while
+      `total_matches` counts everyone and truncation is stated;
+      library, CLI (`cohort --where 'spend_7d:gte:30;plan:eq:pro'`,
+      `--fail-if-empty` gate exit 1) and HTTP (`GET /cohort`), one
+      shared JSON shape
+
 ## Quick start
 
 ```bash
-gradle test   # 603 tests: registry, TTL, point-in-time, vectors, views, batch,
+gradle test   # 630 tests: registry, TTL, point-in-time, vectors, views, batch,
               # training sets, derived, HTTP, snapshot round-trip/restore/file,
               # freshness buckets/derived/view/alerts, distribution windows/
               # derived sampling, drift PSI/KS/TVD, HTTP distribution/drift,
@@ -255,11 +270,12 @@ gradle test   # 603 tests: registry, TTL, point-in-time, vectors, views, batch,
               # availability partition/gaps/derived/JSON/CLI/HTTP,
               # timeline raw/derived/JSON/CLI/HTTP,
               # diff kinds/delta/refresh/derived/JSON/CLI/HTTP,
-              # correlation coefficients/ties/exclusion/report/JSON/CLI/HTTP
+              # correlation coefficients/ties/exclusion/report/JSON/CLI/HTTP,
+              # cohort predicates/default-exclusion/derived/JSON/CLI/HTTP
 gradle cli --args="help"   # snapshot CLI: init/register/ingest/serve/explain/
               # freshness/training-set/distribution/drift/erase/compact/
               # lineage/deprecate/reactivate/deprecated/batch-score/audit/expiry/
-              # availability/timeline/diff/correlation
+              # availability/timeline/diff/correlation/cohort
 gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # CSV backfill with a reported bad row, exported training set,
               # derived avg_txn_value fresh vs stale-defaulted, the same
@@ -277,7 +293,10 @@ gradle run    # demo: training row vs served vector, pinned churn@v1 vs v2,
               # with their stale gap, the Dec 6 -> Dec 21 vector
               # diff (plan upgraded, txn became defaulted), a
               # correlation cohort (spend = 10x txn, redundant at
-              # 0.9, plan skipped by name), then retention
+              # 0.9, plan skipped by name), a cohort search for
+              # high-spend pro entities (the plan-only entity
+              # excluded as defaulted, limit truncation stated),
+              # then retention
               # compaction, an idempotent entity erasure, and the
               # audit log those mutations left behind, then 4 writers
               # and 4 readers against one store, audit still gapless
@@ -325,7 +344,9 @@ included, is in [docs/timeline.md](docs/timeline.md); what changed
 in one entity's vector between two instants, and which entries
 quietly became substitutes, is in [docs/diff.md](docs/diff.md); how numeric features move
 together across entities, and when a pair is redundant or
-unjudgeable, is in [docs/correlation.md](docs/correlation.md).
+unjudgeable, is in [docs/correlation.md](docs/correlation.md);
+finding a cohort from conditions on fresh observed values — and
+why a default never matches — is in [docs/cohort.md](docs/cohort.md).
 
 ## Design notes
 

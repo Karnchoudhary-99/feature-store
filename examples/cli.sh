@@ -179,6 +179,17 @@ cli correlation --store "$STORE" --at 2026-12-05T00:00:00Z
 cli correlation --store "$STORE" --pair txn_count_7d,txn_count_28d \
   --at 2026-12-05T00:00:00Z --max-abs-pearson 0.9
 
+# Cohort search: who is actually a fresh txn reporter on Dec 5?
+# user-42's count (12, ingested Dec 3) is fresh then; the same
+# search on Dec 12 finds nobody — the count aged out, and a
+# defaulted entity is excluded, never matched on the default 0 —
+# so the fail-if-empty gate exits 1 and still prints the counts.
+cli cohort --store "$STORE" --where 'txn_count_7d:gte:1' \
+  --at 2026-12-05T00:00:00Z
+cli cohort --store "$STORE" --where 'txn_count_7d:eq:0' \
+  --at 2026-12-12T00:00:00Z --fail-if-empty \
+  || echo "(exit $? — empty cohort gate)"
+
 cli stats --store "$STORE"
 
 # Audit history: every successful mutation the commands above made,
