@@ -115,6 +115,16 @@ import java.util.concurrent.Executors;
  *       pair; fewer than three paired entities or a constant
  *       series is undefined with the reason named, never 0, and
  *       the JSON shape is the CLI {@code correlation} command's</li>
+ *   <li>{@code GET /cohort?where=spend_7d:gte:30;plan:eq:pro
+ *       &at=<instant>&limit=N} — which entities' fresh observed
+ *       values satisfy every clause at that instant (default now);
+ *       clauses are {@code feature:operator:value} separated by
+ *       {@code ;}, exactly the CLI {@code cohort} command's
+ *       {@code --where}; an entity defaulted on any clause feature
+ *       is excluded and counted, never matched on its default,
+ *       {@code limit} caps the listed matches while
+ *       {@code total_matches} counts everyone, and the JSON shape
+ *       is the CLI command's</li>
  *   <li>{@code GET /drift?baseline_from=…&baseline_to=…&current_from=…
  *       &current_to=…} — per-feature drift (PSI and friends) between
  *       the two windows; scoping as above,
@@ -263,6 +273,9 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         } else if (!path.isEmpty() && path.get(0).equals("correlation")) {
             requireMethod(method, "GET", "/correlation");
             return correlation(path, query);
+        } else if (path.equals(List.of("cohort"))) {
+            requireMethod(method, "GET", "/cohort");
+            return cohort(query);
         } else if (!path.isEmpty() && path.get(0).equals("drift")) {
             requireMethod(method, "GET", "/drift");
             return drift(path, query);
@@ -946,6 +959,24 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                     : store.correlations(view, at);
         }
         return new Response(200, CorrelationJson.render(report));
+    }
+
+    private Response cohort(Map<String, String> query) {
+        String where = query.get("where");
+        if (where == null || where.isBlank()) {
+            throw new HttpError(400,
+                    "query parameter 'where' is required (clauses like "
+                            + "'spend_7d:gte:30;plan:eq:pro')");
+        }
+        Instant at = parseAt(query.get("at"));
+        // Unknown features and bad clauses throw from the shared
+        // parser / library and land as a 400 naming the clause.
+        List<CohortPredicate> predicates = CohortWhere.parse(where, store);
+        CohortSearchResult result = query.get("limit") == null
+                ? store.cohortSearch(predicates, at)
+                : store.cohortSearch(
+                        predicates, at, parseLimit(query.get("limit")));
+        return new Response(200, CohortJson.render(result));
     }
 
     private String requiredName(Map<String, String> query, String param) {
