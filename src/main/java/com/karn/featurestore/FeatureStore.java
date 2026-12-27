@@ -1642,6 +1642,143 @@ public final class FeatureStore {
         return out.toString();
     }
 
+
+    // ---------------------------------------------------------- timeline
+
+    /**
+     * The full observed timeline of one feature for one entity,
+     * oldest first — every value serving could ever have returned,
+     * when each stopped serving, and the stale gaps between an
+     * ageing-out and the next arrival. Only observed values appear;
+     * a default is never an entry. An unknown entity has an empty
+     * timeline, exactly as it serves fully defaulted, while an
+     * unknown feature throws rather than reading as "no data". A
+     * deprecated feature's timeline still reads: retirement stops
+     * new data, not history.
+     */
+    public FeatureTimeline timeline(String entityId, String featureName) {
+        return timeline(entityId, featureName, null, null, 0);
+    }
+
+    /**
+     * The timeline entries whose event time falls in
+     * {@code [from, to)} (either bound null for unbounded), keeping
+     * only the newest {@code limit} of them when {@code limit} is
+     * positive ({@code 0} keeps all). Truncation is stated on the
+     * result via {@link FeatureTimeline#totalMatching()}, never
+     * silent.
+     */
+    public FeatureTimeline timeline(
+            String entityId, String featureName,
+            Instant from, Instant to, int limit) {
+        return inReadLock(() -> timelineLocked(entityId, featureName, from, to, limit));
+    }
+
+    private FeatureTimeline timelineLocked(
+            String entityId, String featureName,
+            Instant from, Instant to, int limit) {
+        requireEntityId(entityId);
+        FeatureDef def = requireDefinition(featureName);
+        if (from != null && to != null && !to.isAfter(from)) {
+            throw new IllegalArgumentException(
+                    "timeline window must satisfy from < to, got ["
+                            + from + ", " + to + ")");
+        }
+        if (limit < 0) {
+            throw new IllegalArgumentException(
+                    "timeline limit must not be negative (0 keeps all), got " + limit);
+        }
+        List<TimelineEntry> all = derived.containsKey(featureName)
+                ? derivedTimelineEntries(entityId, featureName)
+                : rawTimelineEntries(entityId, featureName, def);
+        List<TimelineEntry> matching = all.stream()
+                .filter(entry -> from == null || !entry.eventTime().isBefore(from))
+                .filter(entry -> to == null || entry.eventTime().isBefore(to))
+                .toList();
+        List<TimelineEntry> kept = limit > 0 && matching.size() > limit
+                ? matching.subList(matching.size() - limit, matching.size())
+                : matching;
+        return new FeatureTimeline(
+                entityId, featureName,
+                derived.containsKey(featureName),
+                deprecations.containsKey(featureName),
+                from, to, matching.size(), kept);
+    }
+
+    /** Every recorded value of a raw feature, oldest first. */
+    private List<TimelineEntry> rawTimelineEntries(
+            String entityId, String featureName, FeatureDef def) {
+        NavigableMap<Instant, Object> values = valuesFor(entityId, featureName);
+        if (values == null || values.isEmpty()) {
+            return List.of();
+        }
+        List<TimelineEntry> entries = new ArrayList<>(values.size());
+        for (Map.Entry<Instant, Object> entry : values.entrySet()) {
+            entries.add(new TimelineEntry(
+                    entry.getKey(),
+                    entry.getValue(),
+                    values.higherKey(entry.getKey()),
+                    def.ttl() == null ? null : entry.getKey().plus(def.ttl())));
+        }
+        return entries;
+    }
+
+    /**
+     * A derived feature has no stored history, so its timeline is
+     * reconstructed from the only instants its served value can
+     * change: event times of its transitive raw inputs for this
+     * entity. At each such instant the feature is judged by the
+     * explanation path — the same rules as serving — and an entry
+     * is kept exactly when serving would have returned a computed
+     * value then. A change point where an input is missing/stale
+     * or the transformation fails keeps no entry (a default is
+     * never an entry), but it still ends the previous entry's
+     * serving span, so {@code servesAt} never claims a value
+     * serving had already stopped returning. {@code freshThrough}
+     * is the limiting input's expiry, inherited as in explanation;
+     * a same-value recomputation is kept, because the refresh
+     * extends how long the value stays fresh.
+     */
+    private List<TimelineEntry> derivedTimelineEntries(
+            String entityId, String featureName) {
+        java.util.Set<String> rawInputs = new LinkedHashSet<>();
+        collectRawInputs(featureName, rawInputs);
+        java.util.TreeSet<Instant> changePoints = new java.util.TreeSet<>();
+        for (String raw : rawInputs) {
+            NavigableMap<Instant, Object> values = valuesFor(entityId, raw);
+            if (values != null) {
+                changePoints.addAll(values.keySet());
+            }
+        }
+        List<Instant> points = List.copyOf(changePoints);
+        List<TimelineEntry> entries = new ArrayList<>();
+        for (int i = 0; i < points.size(); i++) {
+            Instant at = points.get(i);
+            FeatureExplanation judged = explainEntry(entityId, featureName, at);
+            if (judged.status() != ExplanationStatus.FRESH) {
+                continue;
+            }
+            entries.add(new TimelineEntry(
+                    at,
+                    judged.value(),
+                    i + 1 < points.size() ? points.get(i + 1) : null,
+                    judged.expiresAt()));
+        }
+        return entries;
+    }
+
+    /** Transitive raw inputs of a feature, in first-seen order. */
+    private void collectRawInputs(String featureName, java.util.Set<String> out) {
+        DerivedFeature feature = derived.get(featureName);
+        if (feature == null) {
+            out.add(featureName);
+            return;
+        }
+        for (String input : feature.inputs()) {
+            collectRawInputs(input, out);
+        }
+    }
+
     // --------------------------------------------------- freshness monitoring
 
     /**

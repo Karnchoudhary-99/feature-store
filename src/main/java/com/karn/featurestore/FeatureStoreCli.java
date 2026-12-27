@@ -56,6 +56,7 @@ public final class FeatureStoreCli {
                 case "ingest" -> ingest(rest, out);
                 case "serve" -> serve(rest, out);
                 case "explain" -> explain(rest, out);
+                case "timeline" -> timeline(rest, out);
                 case "batch-score" -> batchScore(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
@@ -118,6 +119,19 @@ public final class FeatureStoreCli {
                              derived features, so entries here are raw;
                              the library/HTTP explanation nests the
                              derived input chain)
+                  timeline   one entity's observed history for one
+                             feature, oldest first: --entity id
+                             --feature name [--from instant]
+                             [--to instant] [--limit N]
+                             window is [from, to) on event time;
+                             --limit keeps the newest N and the
+                             output states the truncation; stale
+                             gaps between ageing out and the next
+                             value are named, defaults never appear
+                             as entries (a snapshot holds no derived
+                             features, so entries here are raw; the
+                             library/HTTP timeline reconstructs a
+                             derived feature from its inputs)
                   batch-score  score many entities at one instant:
                              (--entities a,b,c | --entities-file path)
                              (--features a,b,c | --view churn@v1)
@@ -407,6 +421,27 @@ public final class FeatureStoreCli {
         // it", and the entries say which ones and why.
         return cli.has("require-fully-observed")
                 && !explanation.fullyObserved() ? 1 : 0;
+    }
+
+    private static int timeline(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "entity", "feature", "from", "to", "limit"),
+                Set.of());
+        Path path = Path.of(cli.require("store"));
+        String entity = cli.require("entity");
+        String feature = cli.require("feature");
+        // Either bound may be omitted (unbounded); a given bound is
+        // never silently replaced with "now" or a default window.
+        Instant from = cli.get("from") == null
+                ? null : parseInstant(cli.get("from"), "from");
+        Instant to = cli.get("to") == null
+                ? null : parseInstant(cli.get("to"), "to");
+        int limit = cli.get("limit") == null
+                ? 0 : positiveInt(cli.get("limit"), "limit");
+        FeatureStore store = load(path);
+        out.println(TimelineJson.render(
+                store.timeline(entity, feature, from, to, limit)));
+        return 0;
     }
 
     private static int batchScore(String[] args, PrintStream out) throws IOException {

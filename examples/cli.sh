@@ -151,6 +151,14 @@ cli availability --store "$STORE" --view churn@v1 \
   --from 2026-12-01T00:00:00Z --to 2026-12-15T00:00:00Z \
   --min-availability-rate 0.9 || echo "(exit $? — availability gate)"
 
+# Timeline: user-42's observed txn_count_7d history, oldest first.
+# Compaction kept the Dec 3 value as its anchor; it aged out Dec 10
+# and nothing refreshed it (the feature is retired), so the entry
+# names its fresh_through and no successor. --limit keeps the
+# newest entries and states any truncation.
+cli timeline --store "$STORE" --entity user-42 --feature txn_count_7d
+cli timeline --store "$STORE" --entity user-42 --feature plan --limit 1
+
 cli stats --store "$STORE"
 
 # Audit history: every successful mutation the commands above made,

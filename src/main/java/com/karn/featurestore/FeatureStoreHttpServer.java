@@ -48,6 +48,15 @@ import java.util.concurrent.Executors;
  *       event, age and TTL behind it, and a derived entry's inputs
  *       nested the same way; the same JSON shape as the CLI
  *       {@code explain} command</li>
+ *   <li>{@code GET /entities/{id}/timeline?feature=<name>
+ *       &from=<instant>&to=<instant>&limit=<n>} — one entity's
+ *       observed history for one feature, oldest first, with each
+ *       value's serving span and the stale gaps between ageing out
+ *       and the next arrival; the window is {@code [from, to)} on
+ *       event time (either bound optional), {@code limit} keeps
+ *       the newest entries and truncation is stated, a derived
+ *       feature's timeline is reconstructed from its inputs, and
+ *       the JSON shape is the CLI {@code timeline} command's</li>
  *   <li>{@code POST /batch-score?view=churn&version=1&at=<instant>}
  *       — score many entities at one instant; the body is one entity
  *       id per line ({@code #} comments ignored, duplicates refused),
@@ -438,6 +447,9 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         if (entityId.isBlank()) {
             throw new HttpError(400, "entity id must not be blank");
         }
+        if (path.size() == 3 && path.get(2).equals("timeline")) {
+            return timeline(entityId, query);
+        }
         Instant at = parseAt(query.get("at"));
         if (path.size() == 3 && path.get(2).equals("features")) {
             List<String> names = parseNames(query.get("names"));
@@ -461,6 +473,49 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                     store.explain(entityId, view, at)));
         }
         throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+    }
+
+    /**
+     * One entity's timeline for one feature. The feature is
+     * required and must be registered (404, like the discovery
+     * routes — a typo must not read as an empty history); an
+     * unknown entity is an empty timeline, exactly as it serves
+     * fully defaulted.
+     */
+    private Response timeline(String entityId, Map<String, String> query) {
+        String feature = query.get("feature");
+        if (feature == null || feature.isBlank()) {
+            throw new HttpError(400,
+                    "query parameter 'feature' is required (one feature name)");
+        }
+        feature = feature.strip();
+        if (store.definition(feature).isEmpty()) {
+            throw new HttpError(404, "unknown feature '" + feature + "'");
+        }
+        Instant from = parseInstantParam("from", query.get("from"));
+        Instant to = parseInstantParam("to", query.get("to"));
+        int limit = query.get("limit") == null
+                ? 0 : parseLimit(query.get("limit"));
+        return new Response(200, TimelineJson.render(
+                store.timeline(entityId, feature, from, to, limit)));
+    }
+
+    /** An optional instant parameter: ISO-8601 or epoch seconds. */
+    private Instant parseInstantParam(String name, String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(raw.strip());
+        } catch (DateTimeParseException notIso) {
+            try {
+                return Instant.ofEpochSecond(Long.parseLong(raw.strip()));
+            } catch (NumberFormatException | java.time.DateTimeException e) {
+                throw new HttpError(400,
+                        "'" + name + "' must be an ISO-8601 instant or epoch"
+                                + " seconds, got '" + raw + "'");
+            }
+        }
     }
 
     /**

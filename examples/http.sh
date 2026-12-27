@@ -85,6 +85,13 @@ curl -s "$BASE/expiry/avg_txn_value?within_hours=120&at=2026-12-07T00:00:00Z"; e
 curl -s "$BASE/availability?from=2026-12-01T00:00:00Z&to=2026-12-15T00:00:00Z"; echo
 curl -s "$BASE/availability/avg_txn_value?from=2026-12-01T00:00:00Z&to=2026-12-15T00:00:00Z"; echo
 
+# Timeline: one entity's observed history for one feature, oldest
+# first — serving spans, fresh_through and stale gaps. The derived
+# avg_txn_value timeline is reconstructed from its inputs. Same
+# JSON shape as the CLI timeline command.
+curl -s "$BASE/entities/user-42/timeline?feature=spend_7d"; echo
+curl -s "$BASE/entities/user-42/timeline?feature=avg_txn_value&limit=5"; echo
+
 # Audit history: read-only, same filters and shape as the CLI.
 # since is the polling read — store last_sequence, ask for newer.
 curl -s "$BASE/audit?limit=5"; echo
