@@ -30,7 +30,9 @@ import java.util.Optional;
  * @param eventTime     when the value was recorded; for a derived
  *                      feature, the input change that produced it
  * @param value         the observed value, never a substituted default
- * @param nextEventTime the next observed value's event time, or null
+ * @param nextEventTime when this value stops serving because a
+ *                      newer observed value (raw) or an input
+ *                      change (derived) supersedes it, or null
  * @param freshThrough  last instant the value is fresh, or null when
  *                      it never goes stale
  */
@@ -55,7 +57,7 @@ public record TimelineEntry(
         }
     }
 
-    /** The next observed value's event time, if there is one. */
+    /** When a newer value or input change supersedes this entry. */
     public Optional<Instant> nextEvent() {
         return Optional.ofNullable(nextEventTime);
     }

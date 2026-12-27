@@ -1723,11 +1723,60 @@ public final class FeatureStore {
         return entries;
     }
 
+    /**
+     * A derived feature has no stored history, so its timeline is
+     * reconstructed from the only instants its served value can
+     * change: event times of its transitive raw inputs for this
+     * entity. At each such instant the feature is judged by the
+     * explanation path — the same rules as serving — and an entry
+     * is kept exactly when serving would have returned a computed
+     * value then. A change point where an input is missing/stale
+     * or the transformation fails keeps no entry (a default is
+     * never an entry), but it still ends the previous entry's
+     * serving span, so {@code servesAt} never claims a value
+     * serving had already stopped returning. {@code freshThrough}
+     * is the limiting input's expiry, inherited as in explanation;
+     * a same-value recomputation is kept, because the refresh
+     * extends how long the value stays fresh.
+     */
     private List<TimelineEntry> derivedTimelineEntries(
             String entityId, String featureName) {
-        throw new IllegalArgumentException(
-                "timeline of derived feature '" + featureName
-                        + "' is not available yet");
+        java.util.Set<String> rawInputs = new LinkedHashSet<>();
+        collectRawInputs(featureName, rawInputs);
+        java.util.TreeSet<Instant> changePoints = new java.util.TreeSet<>();
+        for (String raw : rawInputs) {
+            NavigableMap<Instant, Object> values = valuesFor(entityId, raw);
+            if (values != null) {
+                changePoints.addAll(values.keySet());
+            }
+        }
+        List<Instant> points = List.copyOf(changePoints);
+        List<TimelineEntry> entries = new ArrayList<>();
+        for (int i = 0; i < points.size(); i++) {
+            Instant at = points.get(i);
+            FeatureExplanation judged = explainEntry(entityId, featureName, at);
+            if (judged.status() != ExplanationStatus.FRESH) {
+                continue;
+            }
+            entries.add(new TimelineEntry(
+                    at,
+                    judged.value(),
+                    i + 1 < points.size() ? points.get(i + 1) : null,
+                    judged.expiresAt()));
+        }
+        return entries;
+    }
+
+    /** Transitive raw inputs of a feature, in first-seen order. */
+    private void collectRawInputs(String featureName, java.util.Set<String> out) {
+        DerivedFeature feature = derived.get(featureName);
+        if (feature == null) {
+            out.add(featureName);
+            return;
+        }
+        for (String input : feature.inputs()) {
+            collectRawInputs(input, out);
+        }
     }
 
     // --------------------------------------------------- freshness monitoring
