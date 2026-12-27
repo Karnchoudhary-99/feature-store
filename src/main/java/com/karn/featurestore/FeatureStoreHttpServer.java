@@ -105,6 +105,16 @@ import java.util.concurrent.Executors;
  *   <li>{@code GET /audit?action=…&subject=…&since=…&limit=…} —
  *       the audit log, oldest first, filters combining; read-only,
  *       and no event carries an entity id or an ingested value</li>
+ *   <li>{@code GET /correlation?at=<instant>} — how numeric
+ *       features move together across entities at that instant
+ *       (default now): Pearson + Spearman over entities fresh on
+ *       both, strongest pair first, non-numeric features named as
+ *       skipped; {@code view} + {@code version} scope it to a
+ *       pinned view, {@code names=a,b,c} to an ad-hoc list, and
+ *       {@code GET /correlation/pair?a=<name>&b=<name>} is one
+ *       pair; fewer than three paired entities or a constant
+ *       series is undefined with the reason named, never 0, and
+ *       the JSON shape is the CLI {@code correlation} command's</li>
  *   <li>{@code GET /drift?baseline_from=…&baseline_to=…&current_from=…
  *       &current_to=…} — per-feature drift (PSI and friends) between
  *       the two windows; scoping as above,
@@ -250,6 +260,9 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         } else if (!path.isEmpty() && path.get(0).equals("distribution")) {
             requireMethod(method, "GET", "/distribution");
             return distribution(path, query);
+        } else if (!path.isEmpty() && path.get(0).equals("correlation")) {
+            requireMethod(method, "GET", "/correlation");
+            return correlation(path, query);
         } else if (!path.isEmpty() && path.get(0).equals("drift")) {
             requireMethod(method, "GET", "/drift");
             return drift(path, query);
@@ -892,6 +905,57 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                         .map(FeatureDrift::featureName).toList())));
         fields.add(Json.field("features", Json.array(rows)));
         return new Response(200, Json.object(fields.toArray(new String[0])));
+    }
+
+// ------------------------------------------------------ correlation
+
+    private Response correlation(List<String> path, Map<String, String> query) {
+        Instant at = parseAt(query.get("at"));
+        if (path.size() == 2 && path.get(1).equals("pair")) {
+            String a = requiredName(query, "a");
+            String b = requiredName(query, "b");
+            requireKnownFeature(a);
+            requireKnownFeature(b);
+            // A non-numeric side is refused by the library (400):
+            // correlation is not defined for it, and the error
+            // names the type it found.
+            return new Response(200, CorrelationJson.renderPairStandalone(
+                    store.correlation(a, b, at)));
+        }
+        if (path.size() != 1) {
+            throw new HttpError(404, "no such route: GET /" + String.join("/", path));
+        }
+        boolean hasNames = query.containsKey("names");
+        boolean hasView = query.get("view") != null
+                && !query.get("view").isBlank();
+        if (hasNames && hasView) {
+            throw new HttpError(400,
+                    "give only one of 'view' (optionally pinned with"
+                            + " 'version') or 'names=a,b,c'");
+        }
+        CorrelationReport report;
+        if (hasNames) {
+            if (query.containsKey("version")) {
+                throw new HttpError(400, "'version' needs a 'view' to pin");
+            }
+            report = store.correlations(parseNames(query.get("names")), at);
+        } else {
+            FeatureView view = resolveView(query);
+            report = view == null
+                    ? store.correlations(at)
+                    : store.correlations(view, at);
+        }
+        return new Response(200, CorrelationJson.render(report));
+    }
+
+    private String requiredName(Map<String, String> query, String param) {
+        String raw = query.get(param);
+        if (raw == null || raw.isBlank()) {
+            throw new HttpError(400,
+                    "query parameter '" + param + "' is required"
+                            + " (one feature name)");
+        }
+        return raw.strip();
     }
 
     private void requireKnownFeature(String name) {
