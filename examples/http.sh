@@ -99,6 +99,13 @@ curl -s "$BASE/entities/user-42/timeline?feature=avg_txn_value&limit=5"; echo
 curl -s "$BASE/entities/user-42/diff?names=txn_count_7d,plan,avg_txn_value&from=2026-12-06T00:00:00Z&to=2026-12-21T00:00:00Z"; echo
 curl -s "$BASE/entities/user-42/views/churn/diff?version=2&from=2026-12-06T00:00:00Z&to=2026-12-21T00:00:00Z"; echo
 
+# Correlation: how numeric features move together across entities
+# at one instant, strongest pair first, plan/is_active named as
+# skipped; and one pair on its own. Same JSON shape as the CLI
+# correlation command.
+curl -s "$BASE/correlation?at=2026-12-05T00:00:00Z"; echo
+curl -s "$BASE/correlation/pair?a=txn_count_7d&b=spend_7d&at=2026-12-05T00:00:00Z"; echo
+
 # Audit history: read-only, same filters and shape as the CLI.
 # since is the polling read — store last_sequence, ask for newer.
 curl -s "$BASE/audit?limit=5"; echo

@@ -58,6 +58,7 @@ public final class FeatureStoreCli {
                 case "explain" -> explain(rest, out);
                 case "timeline" -> timeline(rest, out);
                 case "diff" -> diff(rest, out);
+                case "correlation" -> correlation(rest, out);
                 case "batch-score" -> batchScore(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
@@ -150,6 +151,23 @@ public final class FeatureStoreCli {
                              holds no derived features, so entries
                              here are raw; the library/HTTP diff
                              inherits a derived entry's inputs)
+                  correlation  how numeric features move together
+                             across entities at one instant:
+                             [--at instant]
+                             [--pair a,b | --view churn@v1 |
+                              --features a,b,c]
+                             (no scope = every registered feature;
+                             non-numeric features are named as
+                             skipped, never silently dropped)
+                             [--max-abs-pearson 0.9]
+                             Pearson + Spearman over entities fresh
+                             on both features — defaults never enter
+                             the coefficient; fewer than 3 paired
+                             entities or a constant series is
+                             undefined with the reason named, never
+                             0; exit 1 when any pair reaches
+                             --max-abs-pearson (a redundancy
+                             candidate) — the report still prints
                   batch-score  score many entities at one instant:
                              (--entities a,b,c | --entities-file path)
                              (--features a,b,c | --view churn@v1)
@@ -493,6 +511,69 @@ public final class FeatureStoreCli {
         // the diff printed either way, exit 1 says "this entity's
         // inputs are not what they were at --from".
         return cli.has("fail-on-change") && !diff.unchanged() ? 1 : 0;
+    }
+
+private static int correlation(String[] args, PrintStream out)
+            throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "at", "pair", "view", "features",
+                        "max-abs-pearson"),
+                Set.of());
+        Path path = Path.of(cli.require("store"));
+        int scopes = (cli.get("pair") != null ? 1 : 0)
+                + (cli.get("view") != null ? 1 : 0)
+                + (cli.get("features") != null ? 1 : 0);
+        if (scopes > 1) {
+            throw new IllegalArgumentException(
+                    "give only one of --pair a,b, --view churn@v1 or"
+                            + " --features a,b,c");
+        }
+        Instant at = cli.get("at") == null
+                ? Instant.now() : parseInstant(cli.get("at"), "at");
+        Double maxAbsPearson = null;
+        if (cli.get("max-abs-pearson") != null) {
+            try {
+                maxAbsPearson = Double.parseDouble(cli.get("max-abs-pearson"));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "--max-abs-pearson must be a number in (0, 1], got '"
+                                + cli.get("max-abs-pearson") + "'");
+            }
+            // Same (0, 1] rule the library gate enforces; checked
+            // here so a bad threshold fails before the store loads.
+            FeatureCorrelation.requireThreshold(maxAbsPearson);
+        }
+        FeatureStore store = load(path);
+        if (cli.get("pair") != null) {
+            List<String> pair = parseNameList(cli.get("pair"), "pair");
+            if (pair.size() != 2) {
+                throw new IllegalArgumentException(
+                        "--pair needs exactly two feature names, got "
+                                + pair.size());
+            }
+            FeatureCorrelation result =
+                    store.correlation(pair.get(0), pair.get(1), at);
+            out.println(CorrelationJson.renderPairStandalone(result));
+            return maxAbsPearson != null && result.redundant(maxAbsPearson)
+                    ? 1 : 0;
+        }
+        CorrelationReport report;
+        if (cli.get("view") != null) {
+            String[] pin = parsePin(cli.get("view"));
+            report = store.correlations(
+                    pin[0], Integer.parseInt(pin[1]), at);
+        } else if (cli.get("features") != null) {
+            report = store.correlations(
+                    parseNameList(cli.get("features"), "features"), at);
+        } else {
+            report = store.correlations(at);
+        }
+        out.println(CorrelationJson.render(report));
+        // Operational signal, cron-friendly like drift's PSI gate:
+        // the report printed either way, exit 1 says "a pair in
+        // this scope is carrying duplicated signal".
+        return maxAbsPearson != null
+                && !report.redundantPairs(maxAbsPearson).isEmpty() ? 1 : 0;
     }
 
     private static int batchScore(String[] args, PrintStream out) throws IOException {
