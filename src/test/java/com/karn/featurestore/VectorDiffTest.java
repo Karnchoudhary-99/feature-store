@@ -85,12 +85,14 @@ class VectorDiffTest {
         assertFalse(active.servedValueChanged());
         assertFalse(active.statusChanged());
 
-        assertEquals(4, diff.changedCount());
+        // is_active was the same substitute at both ends: not a
+        // change a model would notice.
+        assertEquals(3, diff.changedCount());
         assertFalse(diff.unchanged());
         assertTrue(diff.anyBecameDefaulted());
         assertEquals(List.of("txn_count_7d"),
                 diff.namesOfKind(ChangeKind.BECAME_DEFAULTED));
-        assertTrue(diff.summary().contains("4/4 changed"), diff.summary());
+        assertTrue(diff.summary().contains("3/4 changed"), diff.summary());
         assertTrue(diff.summary().contains("became defaulted [txn_count_7d]"),
                 diff.summary());
     }

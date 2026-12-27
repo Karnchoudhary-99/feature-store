@@ -38,9 +38,17 @@ public enum ChangeKind {
     BECAME_DEFAULTED,
     STILL_DEFAULTED;
 
-    /** True when a model would see a different entry than before. */
+    /**
+     * True when a model would see a different entry than before: a
+     * new observed value, or an entry crossing between data and
+     * substitute in either direction. {@link #STILL_DEFAULTED} is
+     * not a change — the model saw the same default at both ends,
+     * even when the reason for it moved (missing turning stale);
+     * {@link FeatureChange#statusChanged()} names that separately.
+     */
     public boolean changed() {
-        return this != UNCHANGED;
+        return this == VALUE_CHANGED || this == BECAME_OBSERVED
+                || this == BECAME_DEFAULTED;
     }
 
     /** Lowercase wire name for JSON: {@code became_defaulted}, … */

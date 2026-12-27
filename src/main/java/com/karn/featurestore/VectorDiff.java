@@ -92,13 +92,16 @@ public record VectorDiff(
         return ofKind(kind).stream().map(FeatureChange::feature).toList();
     }
 
-    /** Entries that are not unchanged — what a model would notice. */
+    /** Entries a model would notice: see {@link ChangeKind#changed()}. */
     public int changedCount() {
         return (int) changes.stream()
                 .filter(change -> change.kind().changed()).count();
     }
 
-    /** True when every entry served the same observed value twice. */
+    /**
+     * True when no entry changed: every entry served the same
+     * observed value twice, or the same default twice.
+     */
     public boolean unchanged() {
         return changedCount() == 0;
     }
