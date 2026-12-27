@@ -394,6 +394,18 @@ public final class Demo {
                         .map(pair -> pair.featureA() + " ~ " + pair.featureB())
                         .toList());
 
+        // Cohort search: which entities are actually in the
+        // high-spend pro segment right now? Only fresh observed
+        // values match — cohort-6 is known by plan alone, so its
+        // spend is the default 0 and it is excluded and counted,
+        // never matched as a zero spender. The limit caps the
+        // listed matches while totalMatches counts everyone.
+        cohortStore.ingest("cohort-6", "plan", "pro", dec5);
+        CohortSearchResult highSpendPro = cohortStore.cohortSearch(List.of(
+                CohortPredicate.gte("spend_7d", 30),
+                CohortPredicate.eq("plan", "pro")), dec5, 2);
+        System.out.println(highSpendPro.summary());
+
         // Concurrency: the store is thread-safe — serving reads run
         // in parallel, mutations are exclusive, every operation is
         // atomic. Four writers ingest 250 entities each while four
