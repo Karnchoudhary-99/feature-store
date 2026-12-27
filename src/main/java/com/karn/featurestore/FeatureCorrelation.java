@@ -226,6 +226,21 @@ public record FeatureCorrelation(
         return pearson != null && Math.abs(pearson) >= threshold;
     }
 
+    /** One-line human summary, for logs and the demo. */
+    public String summary() {
+        StringBuilder out = new StringBuilder()
+                .append(featureA).append(" ~ ").append(featureB).append(": ");
+        if (sufficient()) {
+            out.append(String.format(java.util.Locale.ROOT,
+                    "pearson %.3f, spearman %.3f (%s %s, ",
+                    pearson, spearman, strength(), direction()));
+        } else {
+            out.append("undefined (").append(status.wireName()).append(", ");
+        }
+        return out.append(pairedEntities).append('/').append(knownEntities)
+                .append(" entities paired)").toString();
+    }
+
     static void requireThreshold(double threshold) {
         if (!Double.isFinite(threshold) || threshold <= 0.0 || threshold > 1.0) {
             throw new IllegalArgumentException(

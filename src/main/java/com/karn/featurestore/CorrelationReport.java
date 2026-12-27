@@ -117,4 +117,20 @@ public record CorrelationReport(
     public List<FeatureCorrelation> undefinedPairs() {
         return pairs.stream().filter(pair -> !pair.sufficient()).toList();
     }
+
+    /** Multi-line human summary, strongest pair first. */
+    public String summary() {
+        StringBuilder out = new StringBuilder()
+                .append("correlation at ").append(at)
+                .append(viewId.isEmpty() ? "" : " for " + viewId)
+                .append(": ").append(pairs.size()).append(" pairs over ")
+                .append(entities).append(" entities");
+        if (!skippedFeatures.isEmpty()) {
+            out.append(", skipped non-numeric ").append(skippedFeatures);
+        }
+        for (FeatureCorrelation pair : pairs) {
+            out.append('\n').append("  ").append(pair.summary());
+        }
+        return out.toString();
+    }
 }

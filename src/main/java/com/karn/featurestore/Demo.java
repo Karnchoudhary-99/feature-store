@@ -362,6 +362,38 @@ public final class Demo {
                 + "; events naming txn_count_7d: "
                 + store.auditLogFor("txn_count_7d").size());
 
+        // Correlation: are two features carrying the same signal?
+        // A small cohort where spend is exactly ten times the txn
+        // count — the pair correlates at 1.0 and one of them is
+        // redundant — while session_minutes wanders independently
+        // and plan, being categorical, is named as skipped rather
+        // than silently dropped. Only entities fresh on both sides
+        // pair up; defaults never enter the coefficient.
+        FeatureStore cohortStore = new FeatureStore();
+        cohortStore.register(new FeatureDef("txn_count_7d",
+                FeatureType.NUMERIC, 0, Duration.ofDays(7)));
+        cohortStore.register(new FeatureDef("spend_7d",
+                FeatureType.NUMERIC, 0, Duration.ofDays(7)));
+        cohortStore.register(new FeatureDef("session_minutes",
+                FeatureType.NUMERIC, 0, Duration.ofDays(7)));
+        cohortStore.register(new FeatureDef("plan",
+                FeatureType.CATEGORICAL, "free"));
+        double[][] cohortRows = {
+                {1, 10, 30}, {2, 20, 5}, {3, 30, 25}, {4, 40, 10}, {5, 50, 20}};
+        for (int i = 0; i < cohortRows.length; i++) {
+            String entity = "cohort-" + (i + 1);
+            cohortStore.ingest(entity, "txn_count_7d", cohortRows[i][0], dec5);
+            cohortStore.ingest(entity, "spend_7d", cohortRows[i][1], dec5);
+            cohortStore.ingest(entity, "session_minutes", cohortRows[i][2], dec5);
+            cohortStore.ingest(entity, "plan", "pro", dec5);
+        }
+        CorrelationReport correlation = cohortStore.correlations(dec5);
+        System.out.println(correlation.summary());
+        System.out.println("  redundant at |pearson| >= 0.9: "
+                + correlation.redundantPairs(0.9).stream()
+                        .map(pair -> pair.featureA() + " ~ " + pair.featureB())
+                        .toList());
+
         // Concurrency: the store is thread-safe — serving reads run
         // in parallel, mutations are exclusive, every operation is
         // atomic. Four writers ingest 250 entities each while four
