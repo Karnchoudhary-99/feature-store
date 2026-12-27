@@ -299,6 +299,25 @@ public final class Demo {
                 + availability.alerts(0.9).stream()
                         .map(FeatureAvailability::featureName).toList());
 
+        // Timeline: spend_7d refreshes on Dec 16, and one entity's
+        // whole observed history for a feature reads back oldest
+        // first — each value's serving span, the stale gap between
+        // ageing out on Dec 10 and the Dec 16 refresh, and no entry
+        // at all for the defaulted stretch in between. The derived
+        // avg_txn_value has no stored history; its timeline is
+        // reconstructed from its inputs' change points, so the
+        // Dec 16 spend refresh ends its Dec 3 entry without
+        // creating a new one (txn_count_7d is still stale — and
+        // retired, so it cannot be refreshed at all).
+        store.ingest("user-42", "spend_7d", 300, dec1.plus(Duration.ofDays(15)));
+        System.out.println(store.timeline("user-42", "spend_7d").summary());
+        System.out.println(store.timeline("user-42", "avg_txn_value").summary());
+        System.out.println("  serving at Dec 13 (inside the stale gap): "
+                + store.timeline("user-42", "avg_txn_value")
+                        .servingAt(dec1.plus(Duration.ofDays(12)))
+                        .map(entry -> String.valueOf(entry.value()))
+                        .orElse("(default)"));
+
         // Data lifecycle: retention compaction drops history older
         // than Dec 12 but keeps the value each feature held then
         // (user-42's free plan drops behind the pro anchor), so reads
