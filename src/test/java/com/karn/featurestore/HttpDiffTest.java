@@ -49,7 +49,7 @@ class HttpDiffTest {
             // Omitting version diffs the latest, and says which.
             FeatureStoreHttpServer.Response latest = http.get(
                     "/entities/user-42/views/churn/diff"
-                            + "&from=" + FROM + "&to=" + TO);
+                            + "?from=" + FROM + "&to=" + TO);
             assertEquals(200, latest.status(), latest.json());
             assertTrue(latest.json().contains("\"view\":\"churn@v2\""),
                     latest.json());
