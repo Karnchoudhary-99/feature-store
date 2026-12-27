@@ -88,6 +88,23 @@ public record TimelineEntry(
      * value never goes stale. This is the outage a freshness
      * snapshot at either end would miss.
      */
+    /** One-line human summary, for demos and logs. */
+    public String summary() {
+        StringBuilder out = new StringBuilder()
+                .append(eventTime).append(" = ").append(value)
+                .append(freshThrough == null
+                        ? ", never goes stale"
+                        : ", fresh through " + freshThrough)
+                .append(nextEventTime == null
+                        ? ", newest observed"
+                        : ", superseded " + nextEventTime);
+        if (!staleGapAfter().isZero()) {
+            out.append(", stale gap ").append(staleGapAfter())
+                    .append(" before the next value");
+        }
+        return out.toString();
+    }
+
     public Duration staleGapAfter() {
         if (nextEventTime == null || freshThrough == null
                 || !nextEventTime.isAfter(freshThrough)) {

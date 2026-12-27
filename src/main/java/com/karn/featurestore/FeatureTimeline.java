@@ -127,6 +127,22 @@ public record FeatureTimeline(
      * not counted — the timeline does not claim time it did not
      * observe.
      */
+    /** Header plus one line per entry, for demos and logs. */
+    public String summary() {
+        StringBuilder out = new StringBuilder()
+                .append("timeline ").append(entityId).append('/').append(feature)
+                .append(derived ? " (derived)" : "")
+                .append(deprecated ? " (deprecated)" : "")
+                .append(": ").append(entries.size()).append(" of ")
+                .append(totalMatching).append(" observed value(s)")
+                .append(truncated() ? ", truncated to the newest" : "")
+                .append(", total stale gap ").append(totalStaleGap());
+        for (TimelineEntry entry : entries) {
+            out.append('\n').append("  ").append(entry.summary());
+        }
+        return out.toString();
+    }
+
     public Duration totalStaleGap() {
         Duration total = Duration.ZERO;
         for (TimelineEntry entry : entries) {
