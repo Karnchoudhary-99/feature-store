@@ -3210,6 +3210,122 @@ public final class FeatureStore {
         return List.of(ranked);
     }
 
+    // ------------------------------------------------------- cohort search
+
+    /**
+     * Cohort search: the entities whose fresh observed values
+     * satisfy every predicate at {@code at}, entity-id order.
+     * Predicates combine with AND; one feature may be bounded by
+     * two predicates to form a range. See
+     * {@link CohortSearchResult} for the counting semantics — in
+     * particular an entity defaulted on any predicate feature is
+     * excluded and counted, never matched on its default.
+     *
+     * <p>An unknown feature, a value of the wrong type and an
+     * ordering operator on a non-numeric feature are refused: each
+     * is a mistake that would otherwise read as an empty cohort.
+     * A value outside the feature's declared domain is not refused
+     * — it matches nobody, which is the honest answer.
+     */
+    public CohortSearchResult cohortSearch(
+            List<CohortPredicate> predicates, Instant at) {
+        return inReadLock(() -> cohortSearchLocked(predicates, at, null));
+    }
+
+    /**
+     * Cohort search showing at most {@code limit} matches. The
+     * result still counts every match ({@code totalMatches}) and
+     * states the truncation, so a capped list never reads as the
+     * whole cohort.
+     */
+    public CohortSearchResult cohortSearch(
+            List<CohortPredicate> predicates, Instant at, int limit) {
+        return inReadLock(() -> cohortSearchLocked(predicates, at, limit));
+    }
+
+    private CohortSearchResult cohortSearchLocked(
+            List<CohortPredicate> predicates, Instant at, Integer limit) {
+        Objects.requireNonNull(predicates, "predicates");
+        Objects.requireNonNull(at, "at");
+        if (predicates.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "a cohort search needs at least one predicate; "
+                            + "an empty search would match everyone "
+                            + "and say nothing");
+        }
+        if (limit != null && limit < 1) {
+            throw new IllegalArgumentException(
+                    "cohort limit must be positive, got " + limit);
+        }
+        // Validate and normalize against the definitions first, so
+        // a bad predicate refuses the whole search before any
+        // entity is judged — and so 30 and 30.0 are the same
+        // predicate when duplicates are checked.
+        List<CohortPredicate> checked = new ArrayList<>(predicates.size());
+        for (CohortPredicate predicate : predicates) {
+            Objects.requireNonNull(predicate, "predicate");
+            FeatureDef def = requireDefinition(predicate.feature());
+            if (predicate.operator().ordering()
+                    && def.type() != FeatureType.NUMERIC) {
+                throw new IllegalArgumentException(
+                        "feature '" + predicate.feature() + "' is "
+                                + def.type().name()
+                                        .toLowerCase(java.util.Locale.ROOT)
+                                + "; operator "
+                                + predicate.operator().wireName()
+                                + " needs a numeric feature");
+            }
+            Object value = def.type().normalize(
+                    predicate.feature(), predicate.value());
+            checked.add(new CohortPredicate(
+                    predicate.feature(), predicate.operator(), value));
+        }
+        if (new java.util.HashSet<>(checked).size() != checked.size()) {
+            throw new IllegalArgumentException(
+                    "duplicate cohort predicate in " + checked);
+        }
+        List<String> features = checked.stream()
+                .map(CohortPredicate::feature).distinct().toList();
+        List<String> entityIds = new ArrayList<>(history.keySet());
+        Collections.sort(entityIds);
+        int evaluated = 0;
+        int excluded = 0;
+        List<CohortMatch> allMatches = new ArrayList<>();
+        for (String entityId : entityIds) {
+            // Fresh exactly when serving would return a real value:
+            // the same classify judgement freshness uses, so a
+            // stale/missing/unavailable entry — and therefore every
+            // default — can never match. A derived feature inherits
+            // its inputs' judgement the same way.
+            Map<String, Object> values = new LinkedHashMap<>();
+            boolean freshOnAll = true;
+            for (String feature : features) {
+                if (classify(entityId, feature, at).bucket() != Bucket.FRESH) {
+                    freshOnAll = false;
+                    break;
+                }
+                values.put(feature, asOfLocked(entityId, feature, at)
+                        .orElseThrow().value());
+            }
+            if (!freshOnAll) {
+                excluded++;
+                continue;
+            }
+            evaluated++;
+            boolean matches = checked.stream().allMatch(predicate ->
+                    predicate.test(values.get(predicate.feature())));
+            if (matches) {
+                allMatches.add(new CohortMatch(entityId, values));
+            }
+        }
+        List<CohortMatch> shown = limit == null
+                ? allMatches
+                : allMatches.subList(0, Math.min(limit, allMatches.size()));
+        return new CohortSearchResult(
+                at, checked, entityIds.size(), evaluated, excluded,
+                allMatches.size(), limit, shown);
+    }
+
     // --------------------------------------------------------- training set
 
     /**
