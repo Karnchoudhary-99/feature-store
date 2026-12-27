@@ -92,6 +92,13 @@ curl -s "$BASE/availability/avg_txn_value?from=2026-12-01T00:00:00Z&to=2026-12-1
 curl -s "$BASE/entities/user-42/timeline?feature=spend_7d"; echo
 curl -s "$BASE/entities/user-42/timeline?feature=avg_txn_value&limit=5"; echo
 
+# Vector diff: what changed in user-42's inputs between Dec 6 and
+# Dec 21 — txn_count_7d and the derived avg became substitutes,
+# plan became observed. Both instants required. Same JSON shape
+# as the CLI diff command.
+curl -s "$BASE/entities/user-42/diff?names=txn_count_7d,plan,avg_txn_value&from=2026-12-06T00:00:00Z&to=2026-12-21T00:00:00Z"; echo
+curl -s "$BASE/entities/user-42/views/churn/diff?version=2&from=2026-12-06T00:00:00Z&to=2026-12-21T00:00:00Z"; echo
+
 # Audit history: read-only, same filters and shape as the CLI.
 # since is the polling read — store last_sequence, ask for newer.
 curl -s "$BASE/audit?limit=5"; echo
