@@ -1643,6 +1643,77 @@ public final class FeatureStore {
     }
 
 
+    // -------------------------------------------------------------- diff
+
+    /**
+     * What changed in one entity's vector between {@code from} and
+     * {@code to}: every entry's served value and status at both
+     * instants, classified by {@link ChangeKind}. Both sides are
+     * judged by the explanation path — the same judgement serving
+     * and freshness use — under one read lock, so the pair describes
+     * one store state and cannot disagree with the vectors served at
+     * those instants: a value that aged out between them reads
+     * {@link ChangeKind#BECAME_DEFAULTED} even though nothing was
+     * ingested, and a same-value refresh reads unchanged with
+     * {@link FeatureChange#refreshed()} set. Point-in-time at both
+     * ends, so a value recorded after {@code to} is invisible to the
+     * comparison. {@code from} after {@code to} throws rather than
+     * silently reversing before and after; equal instants report
+     * every entry unchanged. An unknown entity diffs as
+     * still-defaulted everywhere, exactly as it would serve; the
+     * feature list must be non-empty, without duplicates, and every
+     * name registered.
+     */
+    public VectorDiff diff(String entityId, List<String> featureNames,
+            Instant from, Instant to) {
+        return inReadLock(() -> diffLocked(entityId, "",
+                checkedFeatureNames(featureNames, "vector diff"), from, to));
+    }
+
+    /** Diffs exactly {@code view}'s features, in view order. */
+    public VectorDiff diff(String entityId, FeatureView view,
+            Instant from, Instant to) {
+        return inReadLock(() -> {
+            Objects.requireNonNull(view, "view");
+            return diffLocked(entityId, view.id(), view.features(), from, to);
+        });
+    }
+
+    /**
+     * Diffs a pinned view version by name — what a deployed model's
+     * inputs did between two predictions. An unpublished name or
+     * version throws rather than silently diffing some other
+     * feature set.
+     */
+    public VectorDiff diff(String entityId, String viewName, int version,
+            Instant from, Instant to) {
+        return inReadLock(() -> {
+            FeatureView view = requireView(viewName, version);
+            return diffLocked(entityId, view.id(), view.features(), from, to);
+        });
+    }
+
+    private VectorDiff diffLocked(String entityId, String viewId,
+            List<String> featureNames, Instant from, Instant to) {
+        requireEntityId(entityId);
+        Objects.requireNonNull(from, "from");
+        Objects.requireNonNull(to, "to");
+        if (to.isBefore(from)) {
+            throw new IllegalArgumentException(
+                    "diff instants must satisfy from <= to, got " + from
+                            + " -> " + to + "; before/after is the"
+                            + " meaning of the report, so a reversed"
+                            + " pair is refused, not swapped");
+        }
+        List<FeatureChange> changes = new ArrayList<>(featureNames.size());
+        for (String featureName : featureNames) {
+            changes.add(FeatureChange.between(
+                    explainEntry(entityId, featureName, from),
+                    explainEntry(entityId, featureName, to)));
+        }
+        return new VectorDiff(entityId, viewId, from, to, changes);
+    }
+
     // ---------------------------------------------------------- timeline
 
     /**
