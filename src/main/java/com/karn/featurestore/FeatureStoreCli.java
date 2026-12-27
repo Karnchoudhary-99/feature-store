@@ -57,6 +57,7 @@ public final class FeatureStoreCli {
                 case "serve" -> serve(rest, out);
                 case "explain" -> explain(rest, out);
                 case "timeline" -> timeline(rest, out);
+                case "diff" -> diff(rest, out);
                 case "batch-score" -> batchScore(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
@@ -132,6 +133,23 @@ public final class FeatureStoreCli {
                              features, so entries here are raw; the
                              library/HTTP timeline reconstructs a
                              derived feature from its inputs)
+                  diff       what changed in one entity's vector
+                             between two instants: --entity
+                             (--features a,b,c | --view churn@v1)
+                             --from instant --to instant
+                             (both required, never silently "now";
+                             from after to is refused, not swapped)
+                             [--fail-on-change]
+                             each entry's served value and status
+                             then and now, classified (unchanged /
+                             value_changed / became_observed /
+                             became_defaulted / still_defaulted);
+                             exit 1 with --fail-on-change when any
+                             entry changed — the diff still prints,
+                             so the job sees what moved (a snapshot
+                             holds no derived features, so entries
+                             here are raw; the library/HTTP diff
+                             inherits a derived entry's inputs)
                   batch-score  score many entities at one instant:
                              (--entities a,b,c | --entities-file path)
                              (--features a,b,c | --view churn@v1)
@@ -442,6 +460,39 @@ public final class FeatureStoreCli {
         out.println(TimelineJson.render(
                 store.timeline(entity, feature, from, to, limit)));
         return 0;
+    }
+
+    private static int diff(String[] args, PrintStream out) throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "entity", "features", "view", "from", "to"),
+                Set.of("fail-on-change"));
+        Path path = Path.of(cli.require("store"));
+        String entity = cli.require("entity");
+        String featuresFlag = cli.get("features");
+        String viewFlag = cli.get("view");
+        if ((featuresFlag == null) == (viewFlag == null)) {
+            throw new IllegalArgumentException(
+                    "give exactly one of --features a,b,c or --view name@vN");
+        }
+        // Both instants are required: a comparison against a
+        // silently-defaulted "now" would move every time it ran,
+        // and the report would not say which now it meant.
+        Instant from = parseInstant(cli.require("from"), "from");
+        Instant to = parseInstant(cli.require("to"), "to");
+        FeatureStore store = load(path);
+        VectorDiff diff;
+        if (viewFlag != null) {
+            String[] pin = parsePin(viewFlag);
+            diff = store.diff(entity, pin[0], Integer.parseInt(pin[1]), from, to);
+        } else {
+            diff = store.diff(entity,
+                    parseNameList(featuresFlag, "features"), from, to);
+        }
+        out.println(DiffJson.render(diff));
+        // Operational signal, cron-friendly like explain's gate:
+        // the diff printed either way, exit 1 says "this entity's
+        // inputs are not what they were at --from".
+        return cli.has("fail-on-change") && !diff.unchanged() ? 1 : 0;
     }
 
     private static int batchScore(String[] args, PrintStream out) throws IOException {

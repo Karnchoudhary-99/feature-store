@@ -159,6 +159,17 @@ cli availability --store "$STORE" --view churn@v1 \
 cli timeline --store "$STORE" --entity user-42 --feature txn_count_7d
 cli timeline --store "$STORE" --entity user-42 --feature plan --limit 1
 
+# Vector diff: what changed in user-42's pinned churn@v1 inputs
+# between Dec 6 and Dec 21 — plan became observed (compaction
+# dropped its free anchor, so Dec 6 now reads missing) and
+# txn_count_7d became a substitute when it aged out. Both instants required; the gate run
+# exits 1 because entries changed, and still prints the diff.
+cli diff --store "$STORE" --entity user-42 --view churn@v1 \
+  --from 2026-12-06T00:00:00Z --to 2026-12-21T00:00:00Z
+cli diff --store "$STORE" --entity user-42 --view churn@v1 \
+  --from 2026-12-06T00:00:00Z --to 2026-12-21T00:00:00Z \
+  --fail-on-change || echo "(exit $? — inputs changed gate)"
+
 cli stats --store "$STORE"
 
 # Audit history: every successful mutation the commands above made,

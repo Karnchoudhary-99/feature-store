@@ -318,6 +318,18 @@ public final class Demo {
                         .map(entry -> String.valueOf(entry.value()))
                         .orElse("(default)"));
 
+        // Vector diff: what changed in user-42's pinned churn@v2
+        // inputs between Dec 6 and Dec 21 — the prediction-moved
+        // question. plan really upgraded, is_active never moved,
+        // and txn_count_7d quietly became a substitute when it
+        // aged out; the derived avg_txn_value defaulted with it,
+        // even though spend_7d refreshed on Dec 16. Becoming a
+        // substitute is its own kind, not a value change.
+        VectorDiff vectorDiff = store.diff("user-42", "churn", 2, dec5, dec20);
+        System.out.println(vectorDiff.summary());
+        System.out.println("  " + store.diff("user-42",
+                List.of("avg_txn_value"), dec5, dec20).changes().get(0).summary());
+
         // Data lifecycle: retention compaction drops history older
         // than Dec 12 but keeps the value each feature held then
         // (user-42's free plan drops behind the pro anchor), so reads

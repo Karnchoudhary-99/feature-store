@@ -40,6 +40,8 @@ so concurrent HTTP and library use stay consistent (see
 | `GET /entities/{id}/features?names=a,b&at=…` | a vector for exactly those features, in that order |
 | `GET /entities/{id}/views/{name}?version=1&at=…` | a vector in pinned view order |
 | `GET /entities/{id}/timeline?feature=name&from=…&to=…&limit=…` | one entity's observed history for one feature, oldest first, with serving spans and stale gaps; window `[from, to)` on event time (either bound optional), `limit` keeps the newest with truncation stated, derived features reconstructed from inputs; unknown feature 404 (see [timeline.md](timeline.md)) |
+| `GET /entities/{id}/diff?names=a,b&from=…&to=…` | what changed in that vector between the two instants: each entry's served value/status then and now, classified, derived inheriting inputs; both instants required, reversed pair 400 (see [diff.md](diff.md)) |
+| `GET /entities/{id}/views/{name}/diff?version=1&from=…&to=…` | the same diff against a pinned view version (omitting `version` diffs the latest and names it); unpublished pin 404 |
 | `POST /batch-score?view=churn&version=1&at=…` | score a cohort at one instant; body is one entity id per line (`#` comments ignored, duplicates refused), `names=a,b` instead of `view` scores an ad-hoc list (exactly one of the two); coverage summary leads the response (see [batch-scoring.md](batch-scoring.md)) |
 | `POST /ingest` | one JSON row → `201 {"ingested":1}` |
 | `POST /ingest/batch?format=jsonl\|csv` | a batch body → counts plus per-row errors |
