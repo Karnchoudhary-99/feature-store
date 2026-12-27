@@ -57,6 +57,17 @@ import java.util.concurrent.Executors;
  *       the newest entries and truncation is stated, a derived
  *       feature's timeline is reconstructed from its inputs, and
  *       the JSON shape is the CLI {@code timeline} command's</li>
+ *   <li>{@code GET /entities/{id}/diff?names=a,b&from=<instant>
+ *       &to=<instant>} and {@code GET /entities/{id}/views/{name}
+ *       /diff?version=1&from=<instant>&to=<instant>} — what changed
+ *       in that vector between the two instants: each entry's served
+ *       value and status then and now, classified (unchanged /
+ *       value_changed / became_observed / became_defaulted /
+ *       still_defaulted), so an entry that quietly became a
+ *       substitute is named instead of hiding in a value change;
+ *       both instants are required (never a silent "now"), a
+ *       reversed pair is a 400, and the JSON shape is the CLI
+ *       {@code diff} command's</li>
  *   <li>{@code POST /batch-score?view=churn&version=1&at=<instant>}
  *       — score many entities at one instant; the body is one entity
  *       id per line ({@code #} comments ignored, duplicates refused),
@@ -450,6 +461,21 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
         if (path.size() == 3 && path.get(2).equals("timeline")) {
             return timeline(entityId, query);
         }
+        if (path.size() == 3 && path.get(2).equals("diff")) {
+            List<String> names = parseNames(query.get("names"));
+            return new Response(200, DiffJson.render(store.diff(
+                    entityId, names,
+                    requiredInstant("from", query.get("from")),
+                    requiredInstant("to", query.get("to")))));
+        }
+        if (path.size() == 5 && path.get(2).equals("views")
+                && path.get(4).equals("diff")) {
+            FeatureView view = resolveEntityView(path.get(3), query);
+            return new Response(200, DiffJson.render(store.diff(
+                    entityId, view,
+                    requiredInstant("from", query.get("from")),
+                    requiredInstant("to", query.get("to")))));
+        }
         Instant at = parseAt(query.get("at"));
         if (path.size() == 3 && path.get(2).equals("features")) {
             List<String> names = parseNames(query.get("names"));
@@ -516,6 +542,21 @@ public final class FeatureStoreHttpServer implements AutoCloseable {
                                 + " seconds, got '" + raw + "'");
             }
         }
+    }
+
+    /**
+     * A required instant parameter: both diff ends must be named,
+     * because a comparison against a silently-defaulted "now" would
+     * move every time it ran and not say which now it meant.
+     */
+    private Instant requiredInstant(String name, String raw) {
+        Instant instant = parseInstantParam(name, raw);
+        if (instant == null) {
+            throw new HttpError(400,
+                    "query parameter '" + name + "' is required"
+                            + " (an ISO-8601 instant or epoch seconds)");
+        }
+        return instant;
     }
 
     /**
