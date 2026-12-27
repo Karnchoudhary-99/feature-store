@@ -2969,6 +2969,247 @@ public final class FeatureStore {
         return (double) low / sorted.size();
     }
 
+    // ----------------------------------------------------- correlation
+
+    /**
+     * Correlation of two numeric features across entities at
+     * {@code at}: Pearson and Spearman over the entities fresh on
+     * both, judged by the serving rules so defaults never enter
+     * the calculation. See {@link FeatureCorrelation} for the full
+     * semantics — in particular, fewer than three paired entities
+     * or a constant series is undefined with the reason named,
+     * never a coefficient of 0. A non-numeric feature is refused:
+     * correlation is not defined for it, and a silent skip in a
+     * two-feature call would hide the mistake.
+     */
+    public FeatureCorrelation correlation(
+            String featureA, String featureB, Instant at) {
+        return inReadLock(() -> correlationLocked(featureA, featureB, at));
+    }
+
+    private FeatureCorrelation correlationLocked(
+            String featureA, String featureB, Instant at) {
+        Objects.requireNonNull(at, "at");
+        requireNumeric(featureA);
+        requireNumeric(featureB);
+        if (featureA.equals(featureB)) {
+            throw new IllegalArgumentException(
+                    "a feature does not correlate with itself here: '"
+                            + featureA + "'");
+        }
+        return correlationRow(featureA, featureB, at);
+    }
+
+    private void requireNumeric(String featureName) {
+        FeatureDef def = requireDefinition(featureName);
+        if (def.type() != FeatureType.NUMERIC) {
+            throw new IllegalArgumentException(
+                    "feature '" + featureName + "' is "
+                            + def.type().name().toLowerCase(java.util.Locale.ROOT)
+                            + "; correlation needs numeric features");
+        }
+    }
+
+    /**
+     * Correlation of every numeric pair among every registered
+     * feature at {@code at}, strongest first. Non-numeric features
+     * are named as skipped in the report.
+     */
+    public CorrelationReport correlations(Instant at) {
+        return inReadLock(() -> correlationsLocked(at));
+    }
+
+    private CorrelationReport correlationsLocked(Instant at) {
+        return buildCorrelationReport("", featureNamesLocked(), at);
+    }
+
+    /** Correlation of every numeric pair among the named features. */
+    public CorrelationReport correlations(
+            List<String> featureNames, Instant at) {
+        return inReadLock(() -> correlationsLocked(featureNames, at));
+    }
+
+    private CorrelationReport correlationsLocked(
+            List<String> featureNames, Instant at) {
+        return buildCorrelationReport(
+                "", checkedFeatureNames(featureNames, "correlation report"), at);
+    }
+
+    /** Correlation of every numeric pair in exactly {@code view}. */
+    public CorrelationReport correlations(FeatureView view, Instant at) {
+        return inReadLock(() -> correlationsLocked(view, at));
+    }
+
+    private CorrelationReport correlationsLocked(FeatureView view, Instant at) {
+        Objects.requireNonNull(view, "view");
+        return buildCorrelationReport(view.id(), view.features(), at);
+    }
+
+    /**
+     * Correlation of every numeric pair in a pinned view version —
+     * the redundancy scan for what a deployed model actually pins.
+     * An unpublished name or version throws rather than silently
+     * scanning some other feature set.
+     */
+    public CorrelationReport correlations(
+            String viewName, int version, Instant at) {
+        return inReadLock(() -> correlationsLocked(viewName, version, at));
+    }
+
+    private CorrelationReport correlationsLocked(
+            String viewName, int version, Instant at) {
+        FeatureView view = requireView(viewName, version);
+        return buildCorrelationReport(view.id(), view.features(), at);
+    }
+
+    private CorrelationReport buildCorrelationReport(
+            String viewId, List<String> scope, Instant at) {
+        Objects.requireNonNull(at, "at");
+        List<String> numeric = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        for (String featureName : scope) {
+            FeatureDef def = requireDefinition(featureName);
+            if (def.type() == FeatureType.NUMERIC) {
+                numeric.add(featureName);
+            } else {
+                skipped.add(featureName);
+            }
+        }
+        List<FeatureCorrelation> pairs = new ArrayList<>();
+        for (int i = 0; i < numeric.size(); i++) {
+            for (int j = i + 1; j < numeric.size(); j++) {
+                pairs.add(correlationRow(numeric.get(i), numeric.get(j), at));
+            }
+        }
+        // Strongest first, undefined last: the redundancy
+        // candidates lead, the unjudgeable pairs stay present.
+        // Name order breaks ties so the report is deterministic.
+        pairs.sort((left, right) -> {
+            if (left.sufficient() != right.sufficient()) {
+                return left.sufficient() ? -1 : 1;
+            }
+            if (left.sufficient()) {
+                int byStrength = Double.compare(
+                        right.absPearson(), left.absPearson());
+                if (byStrength != 0) {
+                    return byStrength;
+                }
+            }
+            int byA = left.featureA().compareTo(right.featureA());
+            return byA != 0 ? byA
+                    : left.featureB().compareTo(right.featureB());
+        });
+        return new CorrelationReport(
+                at, viewId, numeric, skipped, history.size(), pairs);
+    }
+
+    private FeatureCorrelation correlationRow(
+            String featureA, String featureB, Instant at) {
+        List<String> entityIds = new ArrayList<>(history.keySet());
+        Collections.sort(entityIds);
+        List<Double> xs = new ArrayList<>();
+        List<Double> ys = new ArrayList<>();
+        int onlyA = 0;
+        int onlyB = 0;
+        int neither = 0;
+        for (String entityId : entityIds) {
+            // Fresh exactly when serving would return a real value:
+            // the same classify judgement freshness uses, so a
+            // stale/missing/unavailable entry — and therefore every
+            // default — stays out of the coefficient. A derived
+            // feature inherits its inputs' judgement the same way.
+            boolean freshA = classify(entityId, featureA, at).bucket()
+                    == Bucket.FRESH;
+            boolean freshB = classify(entityId, featureB, at).bucket()
+                    == Bucket.FRESH;
+            if (freshA && freshB) {
+                xs.add(((Number) asOfLocked(entityId, featureA, at)
+                        .orElseThrow().value()).doubleValue());
+                ys.add(((Number) asOfLocked(entityId, featureB, at)
+                        .orElseThrow().value()).doubleValue());
+            } else if (freshA) {
+                onlyA++;
+            } else if (freshB) {
+                onlyB++;
+            } else {
+                neither++;
+            }
+        }
+        int paired = xs.size();
+        FeatureCorrelation.Status status;
+        Double pearson = null;
+        Double spearman = null;
+        if (paired < FeatureCorrelation.MIN_PAIRED) {
+            status = FeatureCorrelation.Status.INSUFFICIENT_DATA;
+        } else if (isConstant(xs) || isConstant(ys)) {
+            status = FeatureCorrelation.Status.CONSTANT;
+        } else {
+            status = FeatureCorrelation.Status.OK;
+            pearson = pearson(xs, ys);
+            spearman = pearson(ranks(xs), ranks(ys));
+        }
+        return new FeatureCorrelation(
+                featureA, featureB,
+                derived.containsKey(featureA), derived.containsKey(featureB),
+                at, entityIds.size(), paired, onlyA, onlyB, neither,
+                status, pearson, spearman);
+    }
+
+    private static boolean isConstant(List<Double> values) {
+        double first = values.get(0);
+        return values.stream().allMatch(value -> value == first);
+    }
+
+    /**
+     * Pearson over two equal-length, non-constant series. The
+     * result is clamped to [-1, 1]: floating-point rounding on a
+     * perfectly linear pair can produce 1.0000000002, which is a
+     * rounding artefact, not a stronger-than-perfect correlation.
+     */
+    private static double pearson(List<Double> xs, List<Double> ys) {
+        int n = xs.size();
+        double meanX = xs.stream().mapToDouble(Double::doubleValue).sum() / n;
+        double meanY = ys.stream().mapToDouble(Double::doubleValue).sum() / n;
+        double covariance = 0;
+        double varianceX = 0;
+        double varianceY = 0;
+        for (int i = 0; i < n; i++) {
+            double dx = xs.get(i) - meanX;
+            double dy = ys.get(i) - meanY;
+            covariance += dx * dy;
+            varianceX += dx * dx;
+            varianceY += dy * dy;
+        }
+        double coefficient = covariance / Math.sqrt(varianceX * varianceY);
+        return Math.max(-1.0, Math.min(1.0, coefficient));
+    }
+
+    /** Average ranks (1-based); tied values share their mean rank. */
+    private static List<Double> ranks(List<Double> values) {
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < values.size(); i++) {
+            order.add(i);
+        }
+        order.sort((left, right) ->
+                Double.compare(values.get(left), values.get(right)));
+        Double[] ranked = new Double[values.size()];
+        int i = 0;
+        while (i < order.size()) {
+            int j = i;
+            while (j + 1 < order.size()
+                    && values.get(order.get(j + 1))
+                            .equals(values.get(order.get(i)))) {
+                j++;
+            }
+            double averageRank = (i + j) / 2.0 + 1;
+            for (int k = i; k <= j; k++) {
+                ranked[order.get(k)] = averageRank;
+            }
+            i = j + 1;
+        }
+        return List.of(ranked);
+    }
+
     // --------------------------------------------------------- training set
 
     /**
