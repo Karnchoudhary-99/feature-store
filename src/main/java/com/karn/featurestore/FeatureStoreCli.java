@@ -59,6 +59,7 @@ public final class FeatureStoreCli {
                 case "timeline" -> timeline(rest, out);
                 case "diff" -> diff(rest, out);
                 case "correlation" -> correlation(rest, out);
+                case "cohort" -> cohort(rest, out);
                 case "batch-score" -> batchScore(rest, out);
                 case "ingest-batch" -> ingestBatch(rest, out);
                 case "freshness" -> freshness(rest, out);
@@ -168,6 +169,27 @@ public final class FeatureStoreCli {
                              0; exit 1 when any pair reaches
                              --max-abs-pearson (a redundancy
                              candidate) — the report still prints
+                  cohort       which entities' fresh observed values
+                             satisfy every condition at one instant:
+                             --where 'spend_7d:gte:30;plan:eq:pro'
+                             (clauses separated by ';', each
+                             feature:operator:value; operators
+                             eq/ne/lt/lte/gt/gte, ordering is
+                             numeric-only; one feature twice
+                             bounds a range)
+                             [--at instant] [--limit N]
+                             [--fail-if-empty]
+                             an entity defaulted on any condition
+                             feature is excluded and counted, never
+                             matched on its default; --limit caps
+                             the listed matches while total_matches
+                             still counts everyone and truncated
+                             says so; exit 1 with --fail-if-empty
+                             when nobody matches — the result still
+                             prints (a snapshot holds no derived
+                             features, so conditions here are raw;
+                             the library/HTTP search judges derived
+                             features through their inputs)
                   batch-score  score many entities at one instant:
                              (--entities a,b,c | --entities-file path)
                              (--features a,b,c | --view churn@v1)
@@ -574,6 +596,41 @@ private static int correlation(String[] args, PrintStream out)
         // this scope is carrying duplicated signal".
         return maxAbsPearson != null
                 && !report.redundantPairs(maxAbsPearson).isEmpty() ? 1 : 0;
+    }
+
+    private static int cohort(String[] args, PrintStream out)
+            throws IOException {
+        CliArgs cli = CliArgs.parse(args,
+                Set.of("store", "where", "at", "limit"),
+                Set.of("fail-if-empty"));
+        Path path = Path.of(cli.require("store"));
+        String where = cli.require("where");
+        Instant at = cli.get("at") == null
+                ? Instant.now() : parseInstant(cli.get("at"), "at");
+        Integer limit = null;
+        if (cli.get("limit") != null) {
+            try {
+                limit = Integer.parseInt(cli.get("limit"));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "--limit must be a positive integer, got '"
+                                + cli.get("limit") + "'");
+            }
+            if (limit < 1) {
+                throw new IllegalArgumentException(
+                        "--limit must be positive, got " + limit);
+            }
+        }
+        FeatureStore store = load(path);
+        List<CohortPredicate> predicates = CohortWhere.parse(where, store);
+        CohortSearchResult result = limit == null
+                ? store.cohortSearch(predicates, at)
+                : store.cohortSearch(predicates, at, limit);
+        out.println(CohortJson.render(result));
+        // Operational signal, cron-friendly like the other gates:
+        // the result printed either way, exit 1 says "the cohort
+        // this job expected to act on is empty".
+        return cli.has("fail-if-empty") && result.totalMatches() == 0 ? 1 : 0;
     }
 
     private static int batchScore(String[] args, PrintStream out) throws IOException {
