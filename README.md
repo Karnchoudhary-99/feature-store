@@ -10,8 +10,8 @@ with TTL staleness checks) and point-in-time-correct historical
 retrieval for training (the value as of any past instant, never a
 future one).
 
-> **Status:** in progress (started 2026-12-23). Java 17, no runtime
-> dependencies.
+> **Status:** complete (2026-12-23 to 2026-12-28). Java 17, no runtime
+> dependencies. 630 JUnit tests, CI green; see [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 
